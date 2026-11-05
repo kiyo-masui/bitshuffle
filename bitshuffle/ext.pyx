@@ -34,12 +34,16 @@ cdef extern from b"bitshuffle.h":
                            int block_size) nogil
     int bshuf_decompress_lz4(void *A, void *B, int size, int elem_size,
                              int block_size) nogil
+    int bshuf_decompress_lz4_safe(void *A, size_t in_size, void *B, int size,
+                                  int elem_size, int block_size) nogil
     IF ZSTD_SUPPORT:
         int bshuf_compress_zstd_bound(int size, int elem_size, int block_size)
         int bshuf_compress_zstd(void *A, void *B, int size, int elem_size,
                                 int block_size, const int comp_lvl) nogil
         int bshuf_decompress_zstd(void *A, void *B, int size, int elem_size,
                                   int block_size) nogil
+        int bshuf_decompress_zstd_safe(void *A, size_t in_size, void *B, int size,
+                                       int elem_size, int block_size) nogil
     int BSHUF_VERSION_MAJOR
     int BSHUF_VERSION_MINOR
     int BSHUF_VERSION_POINT
@@ -490,10 +494,11 @@ def decompress_lz4(np.ndarray arr not None, shape, dtype, int block_size=0, np.n
     out_flat = out.view(np.uint8).ravel()
     cdef void* arr_ptr = <void*> &arr_flat[0]
     cdef void* out_ptr = <void*> &out_flat[0]
+    cdef size_t arr_nbytes = arr_flat.shape[0]
     with nogil:
         for ii in range(REPEATC):
-            count = bshuf_decompress_lz4(arr_ptr, out_ptr, size, itemsize,
-                                         block_size)
+            count = bshuf_decompress_lz4_safe(arr_ptr, arr_nbytes, out_ptr, size,
+                                              itemsize, block_size)
     if count < 0:
         msg = "Failed. Error code %d."
         excp = RuntimeError(msg % count, count)
@@ -599,10 +604,11 @@ IF ZSTD_SUPPORT:
         out_flat = out.view(np.uint8).ravel()
         cdef void* arr_ptr = <void*> &arr_flat[0]
         cdef void* out_ptr = <void*> &out_flat[0]
+        cdef size_t arr_nbytes = arr_flat.shape[0]
         with nogil:
             for ii in range(REPEATC):
-                count = bshuf_decompress_zstd(arr_ptr, out_ptr, size, itemsize,
-                                              block_size)
+                count = bshuf_decompress_zstd_safe(arr_ptr, arr_nbytes, out_ptr,
+                                                   size, itemsize, block_size)
         if count < 0:
             msg = "Failed. Error code %d."
             excp = RuntimeError(msg % count, count)

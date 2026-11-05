@@ -78,6 +78,10 @@ typedef struct ioc_chain {
     omp_lock_t next_lock;
 #endif
     size_t next;
+    /* One-past-the-end of the input buffer, or NULL to disable input bounds
+     * checking (legacy, trusted-input behavior). Set once in ioc_init and read
+     * (never written) by the worker functions, so it needs no lock. */
+    const void *in_end;
     const_ptr_and_lock in_pl[IOC_SIZE];
     ptr_and_lock out_pl[IOC_SIZE];
 } ioc_chain;

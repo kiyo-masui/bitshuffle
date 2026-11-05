@@ -69,8 +69,20 @@ int64_t bshuf_untrans_bit_elem(const void* in, void* out, const size_t size,
 typedef int64_t (*bshufBlockFunDef)(ioc_chain* C_ptr,
         const size_t size, const size_t elem_size, const int option);
 
+/* Sentinel *in_size* meaning "input length unknown, do not bounds-check"
+ * (legacy, trusted-input behavior). */
+#define BSHUF_UNBOUNDED_INPUT ((size_t) -1)
+
 /* Wrap a function for processing a single block to process an entire buffer in
- * parallel. */
+ * parallel. Bounds the input to *in_size* bytes; pass BSHUF_UNBOUNDED_INPUT to
+ * disable input bounds checking. */
+int64_t bshuf_blocked_wrap_fun_safe(bshufBlockFunDef fun, const void* in,
+        const size_t in_size, void* out, const size_t size,
+        const size_t elem_size, size_t block_size, const int option);
+
+/* Wrap a function for processing a single block to process an entire buffer in
+ * parallel. Equivalent to bshuf_blocked_wrap_fun_safe with no input bounds
+ * checking. */
 int64_t bshuf_blocked_wrap_fun(bshufBlockFunDef fun, const void* in, void* out,
         const size_t size, const size_t elem_size, size_t block_size, const int option);
 

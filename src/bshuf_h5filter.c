@@ -113,6 +113,11 @@ size_t bshuf_h5_filter(unsigned int flags, size_t cd_nelmts,
         return 0;
     }
     elem_size = cd_values[2];
+    if (elem_size == 0) {
+        PUSH_ERR("bshuf_h5_filter", H5E_CALLBACK,
+                "Element size is zero.");
+        return 0;
+    }
 #ifdef ZSTD_SUPPORT
     const int comp_lvl = cd_values[5];
 #endif
@@ -133,6 +138,12 @@ size_t bshuf_h5_filter(unsigned int flags, size_t cd_nelmts,
     // Compression in addition to bitshuffle.
     if (cd_nelmts > 4 && (cd_values[4] == BSHUF_H5_COMPRESS_LZ4 || cd_values[4] == BSHUF_H5_COMPRESS_ZSTD)) {
         if (flags & H5Z_FLAG_REVERSE) {
+            // The chunk must be at least as large as the 12 byte header.
+            if (nbytes < 12) {
+                PUSH_ERR("bshuf_h5_filter", H5E_CALLBACK,
+                        "Malformed data: chunk smaller than header.");
+                return 0;
+            }
             // First eight bytes is the number of bytes in the output buffer,
             // little endian.
             nbytes_uncomp = bshuf_read_uint64_BE(in_buf);
@@ -179,12 +190,14 @@ size_t bshuf_h5_filter(unsigned int flags, size_t cd_nelmts,
         if (flags & H5Z_FLAG_REVERSE) {
             // Bit unshuffle/decompress.
             // Pick which compressions library to use
+            // in_buf was advanced past the 12 byte header above, so the
+            // remaining compressed input is nbytes - 12 bytes long.
             if(cd_values[4] == BSHUF_H5_COMPRESS_LZ4) {
-              err = bshuf_decompress_lz4(in_buf, out_buf, size, elem_size, block_size);
+              err = bshuf_decompress_lz4_safe(in_buf, nbytes - 12, out_buf, size, elem_size, block_size);
             }
 #ifdef ZSTD_SUPPORT
             else if (cd_values[4] == BSHUF_H5_COMPRESS_ZSTD) {
-              err = bshuf_decompress_zstd(in_buf, out_buf, size, elem_size, block_size);
+              err = bshuf_decompress_zstd_safe(in_buf, nbytes - 12, out_buf, size, elem_size, block_size);
             }
 #endif
             nbytes_out = nbytes_uncomp;

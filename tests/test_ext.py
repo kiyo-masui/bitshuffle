@@ -698,6 +698,85 @@ def trans_bit_byte(arr):
     return arr_bt.view(dtype)
 
 
+class TestMalformedInput(unittest.TestCase):
+    """A corrupt or truncated compressed buffer must raise, never crash.
+
+    The per-block compressed size is read from the (potentially untrusted)
+    input. If it is not validated against the real input length, a tampered
+    size prefix walks the decoder off the end of the buffer (out-of-bounds
+    read). See the ``_safe`` decompress entry points.
+    """
+
+    def setUp(self):
+        # Several blocks, so a bad first-block size reaches a later block.
+        self.block_size = 8
+        self.arr = np.arange(64, dtype=np.int32)
+
+    def _compressed(self, fun):
+        comp = np.asarray(fun(self.arr, self.block_size))
+        return comp.view(np.uint8).ravel().copy()
+
+    def _check_round_trips(self, comp, decompress):
+        out = decompress(comp, self.arr.shape, self.arr.dtype, self.block_size)
+        self.assertTrue(np.array_equal(out, self.arr))
+
+    def _check_oversized_block(self, comp, decompress):
+        # First block's 4-byte big-endian compressed size -> ~2GB.
+        comp[0:4] = [0x7F, 0xFF, 0xFF, 0xF0]
+        self.assertRaises(
+            RuntimeError,
+            decompress,
+            comp,
+            self.arr.shape,
+            self.arr.dtype,
+            self.block_size,
+        )
+
+    def _check_truncated(self, comp, decompress):
+        truncated = comp[: len(comp) // 2].copy()
+        self.assertRaises(
+            RuntimeError,
+            decompress,
+            truncated,
+            self.arr.shape,
+            self.arr.dtype,
+            self.block_size,
+        )
+
+    def test_lz4_valid_still_round_trips(self):
+        self._check_round_trips(
+            self._compressed(ext.compress_lz4), ext.decompress_lz4
+        )
+
+    def test_lz4_oversized_block_size(self):
+        self._check_oversized_block(
+            self._compressed(ext.compress_lz4), ext.decompress_lz4
+        )
+
+    def test_lz4_truncated_buffer(self):
+        self._check_truncated(
+            self._compressed(ext.compress_lz4), ext.decompress_lz4
+        )
+
+    @unittest.skipUnless(__zstd__, "ZSTD support not included")
+    def test_zstd_valid_still_round_trips(self):
+        self._check_round_trips(
+            self._compressed(ext.compress_zstd), ext.decompress_zstd
+        )
+
+    @unittest.skipUnless(__zstd__, "ZSTD support not included")
+    def test_zstd_oversized_block_size(self):
+        self._check_oversized_block(
+            self._compressed(ext.compress_zstd), ext.decompress_zstd
+        )
+
+    @unittest.skipUnless(__zstd__, "ZSTD support not included")
+    def test_zstd_truncated_buffer(self):
+        self._check_truncated(
+            self._compressed(ext.compress_zstd), ext.decompress_zstd
+        )
+
+
 def trans_bit_elem(arr):
     n = arr.size
     dtype = arr.dtype
