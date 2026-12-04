@@ -674,6 +674,11 @@ static inline void bshuf_neon_store_u64(void *dst, uint64_t val) {
     memcpy(dst, &val, sizeof(val));
 }
 
+/* Store a 32-bit lane to an unaligned byte destination without UB. */
+static inline void bshuf_neon_store_u32(void *dst, uint32_t val) {
+    memcpy(dst, &val, sizeof(val));
+}
+
 /* Store a 16-bit lane to an unaligned byte destination without UB. */
 static inline void bshuf_neon_store_u16(void *dst, uint16_t val) {
     memcpy(dst, &val, sizeof(val));
@@ -946,9 +951,11 @@ int64_t bshuf_shuffle_bit_eightelem_NEON(const void* in, void* out, const size_t
             vst1q_u8(out_b + ii + 32, vreinterpretq_u8_u64(r[2]));
             vst1q_u8(out_b + ii + 48, vreinterpretq_u8_u64(r[3]));
         }
-    } else if (elem_size % 8 == 0) {
-        for (ii = 0; ii + 8 * elem_size - 1 < nbyte; ii += 8 * elem_size) {
-            for (jj = 0; jj + 63 < 8 * elem_size; jj += 64) {
+    } else {
+        size_t block_bytes = 8 * elem_size;
+        for (ii = 0; ii + block_bytes - 1 < nbyte; ii += block_bytes) {
+            jj = 0;
+            for (; jj + 63 < block_bytes; jj += 64) {
                 uint64x2_t r[4];
                 bshuf_neon_trans_bit_64(in_b + ii + jj, r);
                 uint8_t* p = out_b + ii + jj / 8;
@@ -961,42 +968,54 @@ int64_t bshuf_shuffle_bit_eightelem_NEON(const void* in, void* out, const size_t
                 bshuf_neon_store_u64(p + 6 * elem_size, vgetq_lane_u64(r[3], 0));
                 bshuf_neon_store_u64(p + 7 * elem_size, vgetq_lane_u64(r[3], 1));
             }
-        }
-    } else if (elem_size % 2) {
-        bshuf_shuffle_bit_eightelem_scal(in, out, size, elem_size);
-    } else {
-        // With a bit of care, this could be written such that such that it is
-        // in_buf = out_buf safe.
-        size_t kk;
-        const uint8x16_t a0 = vdupq_n_u8(0x80);
-        const uint8x16_t a1 = vdupq_n_u8(0x40);
-        const uint8x16_t a2 = vdupq_n_u8(0x20);
-        const uint8x16_t a3 = vdupq_n_u8(0x10);
-        const uint8x16_t a4 = vdupq_n_u8(0x8);
-        const uint8x16_t a5 = vdupq_n_u8(0x4);
-        const uint8x16_t a6 = vdupq_n_u8(0x2);
-        const uint8x16_t a7 = vdupq_n_u8(0x1);
-        for (ii = 0; ii + 8 * elem_size - 1 < nbyte;
-                ii += 8 * elem_size) {
-            for (jj = 0; jj + 15 < 8 * elem_size; jj += 16) {
-                uint8x16_t x = vld1q_u8(&in_b[ii + jj]);
-                uint8x16_t x0 = vceqq_u8(a0, vandq_u8(x, a0));
-                uint8x16_t x1 = vceqq_u8(a1, vandq_u8(x, a1));
-                uint8x16_t x2 = vceqq_u8(a2, vandq_u8(x, a2));
-                uint8x16_t x3 = vceqq_u8(a3, vandq_u8(x, a3));
-                uint8x16_t x4 = vceqq_u8(a4, vandq_u8(x, a4));
-                uint8x16_t x5 = vceqq_u8(a5, vandq_u8(x, a5));
-                uint8x16_t x6 = vceqq_u8(a6, vandq_u8(x, a6));
-                uint8x16_t x7 = vceqq_u8(a7, vandq_u8(x, a7));
-
-                uint64_t mask_out[2];
-                mask_out[0] = neonmovemask_bulk(x0, x1, x2, x3);
-                mask_out[1] = neonmovemask_bulk(x4, x5, x6, x7);
-
-                for (kk = 0; kk < 8; kk++) {
-                    size_t ind = (ii + jj / 8 + (7 - kk) * elem_size);
-                    memcpy(&out_b[ind], (const uint8_t *)mask_out + 2 * kk, sizeof(uint16_t));
-                }
+            if (jj + 31 < block_bytes) {
+                uint16x8_t t0 = vreinterpretq_u16_u8(bshuf_neon_zip_bitrows_16(
+                        vreinterpretq_u8_u64(bshuf_neon_trans_bit_8x8(
+                                vreinterpretq_u64_u8(vld1q_u8(in_b + ii + jj))))));
+                uint16x8_t t1 = vreinterpretq_u16_u8(bshuf_neon_zip_bitrows_16(
+                        vreinterpretq_u8_u64(bshuf_neon_trans_bit_8x8(
+                                vreinterpretq_u64_u8(vld1q_u8(in_b + ii + jj + 16))))));
+                uint32x4_t u0 = vreinterpretq_u32_u16(vzip1q_u16(t0, t1));
+                uint32x4_t u1 = vreinterpretq_u32_u16(vzip2q_u16(t0, t1));
+                uint8_t* p = out_b + ii + jj / 8;
+                bshuf_neon_store_u32(p + 0 * elem_size, vgetq_lane_u32(u0, 0));
+                bshuf_neon_store_u32(p + 1 * elem_size, vgetq_lane_u32(u0, 1));
+                bshuf_neon_store_u32(p + 2 * elem_size, vgetq_lane_u32(u0, 2));
+                bshuf_neon_store_u32(p + 3 * elem_size, vgetq_lane_u32(u0, 3));
+                bshuf_neon_store_u32(p + 4 * elem_size, vgetq_lane_u32(u1, 0));
+                bshuf_neon_store_u32(p + 5 * elem_size, vgetq_lane_u32(u1, 1));
+                bshuf_neon_store_u32(p + 6 * elem_size, vgetq_lane_u32(u1, 2));
+                bshuf_neon_store_u32(p + 7 * elem_size, vgetq_lane_u32(u1, 3));
+                jj += 32;
+            }
+            if (jj + 15 < block_bytes) {
+                uint16x8_t t = vreinterpretq_u16_u8(bshuf_neon_zip_bitrows_16(
+                        vreinterpretq_u8_u64(bshuf_neon_trans_bit_8x8(
+                                vreinterpretq_u64_u8(vld1q_u8(in_b + ii + jj))))));
+                uint8_t* p = out_b + ii + jj / 8;
+                bshuf_neon_store_u16(p + 0 * elem_size, vgetq_lane_u16(t, 0));
+                bshuf_neon_store_u16(p + 1 * elem_size, vgetq_lane_u16(t, 1));
+                bshuf_neon_store_u16(p + 2 * elem_size, vgetq_lane_u16(t, 2));
+                bshuf_neon_store_u16(p + 3 * elem_size, vgetq_lane_u16(t, 3));
+                bshuf_neon_store_u16(p + 4 * elem_size, vgetq_lane_u16(t, 4));
+                bshuf_neon_store_u16(p + 5 * elem_size, vgetq_lane_u16(t, 5));
+                bshuf_neon_store_u16(p + 6 * elem_size, vgetq_lane_u16(t, 6));
+                bshuf_neon_store_u16(p + 7 * elem_size, vgetq_lane_u16(t, 7));
+                jj += 16;
+            }
+            if (jj < block_bytes) {
+                uint64_t x, tmp;
+                memcpy(&x, in_b + ii + jj, sizeof(x));
+                TRANS_BIT_8X8(x, tmp);
+                uint8_t* p = out_b + ii + jj / 8;
+                p[0 * elem_size] = (uint8_t)(x);
+                p[1 * elem_size] = (uint8_t)(x >> 8);
+                p[2 * elem_size] = (uint8_t)(x >> 16);
+                p[3 * elem_size] = (uint8_t)(x >> 24);
+                p[4 * elem_size] = (uint8_t)(x >> 32);
+                p[5 * elem_size] = (uint8_t)(x >> 40);
+                p[6 * elem_size] = (uint8_t)(x >> 48);
+                p[7 * elem_size] = (uint8_t)(x >> 56);
             }
         }
     }
