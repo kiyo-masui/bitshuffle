@@ -775,6 +775,77 @@ static void test_zstd_roundtrip_and_corruption(void) {
 }
 #endif
 
+static void test_decode_stack_threshold(void) {
+    /* Directly exercise both sides of the BSHUF_TARGET_BLOCK_SIZE_B (8192 B)
+     * stack-buffer decode threshold:
+     *   block_size = 1024, elem_size = 8 -> 8192 B (stack-buffer fused path)
+     *   block_size = 1032, elem_size = 8 -> 8256 B (decompress-into-out path)
+     * size = 3 * block_size + 11 also exercises a partial 8-element block and
+     * the < 8-element unshuffled tail. */
+    static const size_t block_sizes[] = {1024U, 1032U};
+    const size_t elem_size = 8U;
+
+    for (size_t bi = 0U; bi < sizeof(block_sizes) / sizeof(block_sizes[0]); bi++) {
+        size_t block_size = block_sizes[bi];
+        size_t size = 3U * block_size + 11U;
+        size_t nbytes = size * elem_size;
+        uint8_t *in = (uint8_t *)malloc(nbytes);
+        uint8_t *out = (uint8_t *)malloc(nbytes);
+        if (!in || !out) {
+            fprintf(stderr, "OOM in stack threshold test\n");
+            exit(2);
+        }
+        fill_pattern(in, nbytes, 0x71U + (uint32_t)bi);
+
+        /* LZ4 roundtrip */
+        size_t lz4_bound = bshuf_compress_lz4_bound(size, elem_size, block_size);
+        uint8_t *lz4_comp = (uint8_t *)malloc(lz4_bound);
+        if (!lz4_comp) {
+            fprintf(stderr, "OOM in stack threshold LZ4 test\n");
+            exit(2);
+        }
+        int64_t rc_c = bshuf_compress_lz4(in, lz4_comp, size, elem_size, block_size);
+        if (rc_c < 0 || (size_t)rc_c > lz4_bound) {
+            fail_msg("threshold_lz4_comp", size, elem_size, 0U, 0U, 0U,
+                     "LZ4 compress failed");
+        } else {
+            memset(out, 0xCC, nbytes);
+            int64_t rc_d = bshuf_decompress_lz4(lz4_comp, out, size, elem_size, block_size);
+            if (rc_d != rc_c || memcmp(in, out, nbytes) != 0) {
+                fail_msg("threshold_lz4_decomp", size, elem_size, 0U, 0U, 0U,
+                         "LZ4 roundtrip mismatch across 8 KiB block threshold");
+            }
+        }
+        free(lz4_comp);
+
+#ifdef ZSTD_SUPPORT
+        /* ZSTD roundtrip */
+        size_t zstd_bound = bshuf_compress_zstd_bound(size, elem_size, block_size);
+        uint8_t *zstd_comp = (uint8_t *)malloc(zstd_bound);
+        if (!zstd_comp) {
+            fprintf(stderr, "OOM in stack threshold ZSTD test\n");
+            exit(2);
+        }
+        int64_t z_c = bshuf_compress_zstd(in, zstd_comp, size, elem_size, block_size, 1);
+        if (z_c < 0 || (size_t)z_c > zstd_bound) {
+            fail_msg("threshold_zstd_comp", size, elem_size, 0U, 0U, 0U,
+                     "ZSTD compress failed");
+        } else {
+            memset(out, 0xCC, nbytes);
+            int64_t z_d = bshuf_decompress_zstd(zstd_comp, out, size, elem_size, block_size);
+            if (z_d != z_c || memcmp(in, out, nbytes) != 0) {
+                fail_msg("threshold_zstd_decomp", size, elem_size, 0U, 0U, 0U,
+                         "ZSTD roundtrip mismatch across 8 KiB block threshold");
+            }
+        }
+        free(zstd_comp);
+#endif
+
+        free(out);
+        free(in);
+    }
+}
+
 int main(void) {
 #ifdef ZSTD_SUPPORT
     const int zstd_enabled = 1;
@@ -788,6 +859,7 @@ int main(void) {
 
     test_exact_heap_and_differential();
     test_multiblock();
+    test_decode_stack_threshold();
     test_misaligned_offsets();
 #if BSHUF_HAVE_MMAP
     test_guard_pages();
