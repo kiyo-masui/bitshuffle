@@ -762,25 +762,7 @@ class TestUntransWithBuf(unittest.TestCase):
         with self.assertRaises(ValueError):
             ext.untrans_bit_elem_with_buf(arr_slice, out=valid_out, tmp_buf=ro_tmp)
 
-        # Unaligned out and tmp_buf validation
-        unaligned_out = np.empty(17, dtype=np.uint8)[1:].view(np.uint16)
-        aligned_arr_u16 = np.zeros(8, dtype=np.uint16)
-        with self.assertRaises(ValueError):
-            ext.untrans_bit_elem_with_buf(
-                aligned_arr_u16, out=unaligned_out, tmp_buf=valid_tmp
-            )
-        with self.assertRaises(ValueError):
-            ext.untrans_bit_elem_with_buf(
-                unaligned_out, out=unaligned_out, tmp_buf=valid_tmp
-            )
-
-        unaligned_tmp = np.empty(17, dtype=np.uint8)[1:]
-        with self.assertRaises(ValueError):
-            ext.untrans_bit_elem_with_buf(
-                arr_slice, out=valid_out, tmp_buf=unaligned_tmp
-            )
-
-    def test_untrans_with_buf_unaligned_input_offsets(self):
+    def test_untrans_with_buf_unaligned_buffers(self):
         for dtype in TEST_DTYPES:
             itemsize = np.dtype(dtype).itemsize
             for n in (8, 16, 24, 32, 64, 136):
@@ -788,23 +770,41 @@ class TestUntransWithBuf(unittest.TestCase):
                 raw = random.randint(0, 255, nbyte).astype(np.uint8)
                 data = raw.view(dtype)
                 shuff_bytes = ext.trans_bit_elem(data).view(np.uint8)
-                out = np.empty_like(data)
-                tmp = np.empty_like(data)
                 for offset in range(1, 8):
-                    padded = np.empty(nbyte + offset, dtype=np.uint8)
-                    padded[offset : offset + nbyte] = shuff_bytes
-                    unaligned_in = padded[offset : offset + nbyte].view(dtype)
+                    padded_in = np.empty(nbyte + offset, dtype=np.uint8)
+                    padded_in[offset : offset + nbyte] = shuff_bytes
+                    unaligned_in = padded_in[offset : offset + nbyte].view(dtype)
+
+                    padded_out = np.empty(nbyte + offset, dtype=np.uint8)
+                    unaligned_out = padded_out[offset : offset + nbyte].view(dtype)
+
+                    padded_tmp = np.empty(nbyte + offset, dtype=np.uint8)
+                    unaligned_tmp = padded_tmp[offset : offset + nbyte]
+
                     res = ext.untrans_bit_elem_with_buf(
-                        unaligned_in, out=out, tmp_buf=tmp
+                        unaligned_in, out=unaligned_out, tmp_buf=unaligned_tmp
                     )
-                    self.assertTrue(res is out)
-                    self.assertTrue(np.all(data.view(np.uint8) == out.view(np.uint8)))
+                    self.assertTrue(res is unaligned_out)
+                    self.assertTrue(
+                        np.all(data.view(np.uint8) == unaligned_out.view(np.uint8))
+                    )
+
+                    # Also verify in-place unshuffle on a misaligned buffer
+                    padded_ip = np.empty(nbyte + offset, dtype=np.uint8)
+                    padded_ip[offset : offset + nbyte] = shuff_bytes
+                    unaligned_ip = padded_ip[offset : offset + nbyte].view(dtype)
+                    res_ip = ext.untrans_bit_elem_with_buf(
+                        unaligned_ip, out=unaligned_ip, tmp_buf=unaligned_tmp
+                    )
+                    self.assertTrue(res_ip is unaligned_ip)
+                    self.assertTrue(
+                        np.all(data.view(np.uint8) == unaligned_ip.view(np.uint8))
+                    )
 
     def test_untrans_with_buf_docstring(self):
         doc = ext.untrans_bit_elem_with_buf.__doc__
         self.assertIsNotNone(doc)
         self.assertIn("C-contiguous", doc)
-        self.assertIn("8-byte aligned", doc)
         self.assertIn("writeable", doc)
         self.assertIn("overlap", doc)
 

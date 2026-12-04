@@ -85,7 +85,9 @@ cdef extern int bshuf_untrans_bit_elem_AVX512(void *A, void *B, int size, int el
 cdef extern int bshuf_untrans_bit_elem_scal(void *A, void *B, int size, int elem_size)
 cdef extern int bshuf_trans_bit_elem(void *A, void *B, int size, int elem_size)
 cdef extern int bshuf_untrans_bit_elem(void *A, void *B, int size, int elem_size)
-cdef extern int64_t bshuf_untrans_bit_elem_with_buf(const void *A, void *B, size_t size, size_t elem_size, void *tmp_buf)
+cdef extern int64_t bshuf_untrans_bit_elem_with_buf(const void *A, void *B,
+                                                    size_t size, size_t elem_size,
+                                                    void *tmp_buf) nogil
 
 
 ctypedef int (*Cfptr) (void *A, void *B, int size, int elem_size)
@@ -319,13 +321,13 @@ def untrans_bit_elem_with_buf(np.ndarray arr not None, np.ndarray out=None, np.n
         Data to be processed. Must be C-contiguous.
     out : numpy array, optional
         Pre-allocated output array. If None, a new array is allocated.
-        Must be C-contiguous, writeable, 8-byte aligned, and match ``arr``'s
-        shape and dtype. May be identical to ``arr`` for in-place
-        untransposition, or distinct without partial memory overlap.
+        Must be C-contiguous, writeable, and match ``arr``'s shape and dtype.
+        May be identical to ``arr`` for in-place untransposition, or distinct
+        without partial memory overlap.
     tmp_buf : numpy array, optional
         Pre-allocated temporary scratch buffer. If None, a new buffer is
-        allocated. Must be C-contiguous, writeable, 8-byte aligned, at least
-        ``arr.nbytes`` bytes in size, and must not overlap ``arr`` or ``out``.
+        allocated. Must be C-contiguous, writeable, at least ``arr.nbytes``
+        bytes in size, and must not overlap ``arr`` or ``out``.
 
     Returns
     -------
@@ -385,10 +387,6 @@ def untrans_bit_elem_with_buf(np.ndarray arr not None, np.ndarray out=None, np.n
     cdef uintptr_t out_addr = <uintptr_t> out_ptr
     cdef uintptr_t tmp_addr = <uintptr_t> tmp_ptr
 
-    if out_addr % 8 != 0:
-        raise ValueError("Output array must be 8-byte aligned.")
-    if tmp_addr % 8 != 0:
-        raise ValueError("Temporary buffer must be 8-byte aligned.")
     if tmp_addr < arr_addr + nbytes and arr_addr < tmp_addr + nbytes:
         raise ValueError("tmp_buf must not overlap arr or out")
     if tmp_addr < out_addr + nbytes and out_addr < tmp_addr + nbytes:
@@ -399,8 +397,9 @@ def untrans_bit_elem_with_buf(np.ndarray arr not None, np.ndarray out=None, np.n
     cdef int64_t count = 0
     cdef int ii
     cdef int reps = 1 if arr_ptr == out_ptr else REPEATC
-    for ii in range(reps):
-        count = bshuf_untrans_bit_elem_with_buf(arr_ptr, out_ptr, size, itemsize, tmp_ptr)
+    with nogil:
+        for ii in range(reps):
+            count = bshuf_untrans_bit_elem_with_buf(arr_ptr, out_ptr, size, itemsize, tmp_ptr)
 
     if count < 0:
         msg = "Failed. Error code %d."
