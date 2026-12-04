@@ -1191,6 +1191,38 @@ static inline int bshuf_neon_ptrs_overlap(const void *a, const void *b,
     return (ua - ub) < nbytes;
 }
 
+/* Transpose an 8x16 byte matrix (8 vectors of 16 bytes -> 16 rows of 8 bytes
+ * packed across 8 vectors). */
+static inline void bshuf_neon_zip_8x16(
+        const uint8x16_t in[8], uint8x16_t out[8]) {
+    uint16x8_t p0 = vreinterpretq_u16_u8(vzip1q_u8(in[0], in[1]));
+    uint16x8_t p1 = vreinterpretq_u16_u8(vzip2q_u8(in[0], in[1]));
+    uint16x8_t p2 = vreinterpretq_u16_u8(vzip1q_u8(in[2], in[3]));
+    uint16x8_t p3 = vreinterpretq_u16_u8(vzip2q_u8(in[2], in[3]));
+    uint16x8_t p4 = vreinterpretq_u16_u8(vzip1q_u8(in[4], in[5]));
+    uint16x8_t p5 = vreinterpretq_u16_u8(vzip2q_u8(in[4], in[5]));
+    uint16x8_t p6 = vreinterpretq_u16_u8(vzip1q_u8(in[6], in[7]));
+    uint16x8_t p7 = vreinterpretq_u16_u8(vzip2q_u8(in[6], in[7]));
+
+    uint32x4_t q0 = vreinterpretq_u32_u16(vzip1q_u16(p0, p2));
+    uint32x4_t q1 = vreinterpretq_u32_u16(vzip2q_u16(p0, p2));
+    uint32x4_t q2 = vreinterpretq_u32_u16(vzip1q_u16(p4, p6));
+    uint32x4_t q3 = vreinterpretq_u32_u16(vzip2q_u16(p4, p6));
+    uint32x4_t q4 = vreinterpretq_u32_u16(vzip1q_u16(p1, p3));
+    uint32x4_t q5 = vreinterpretq_u32_u16(vzip2q_u16(p1, p3));
+    uint32x4_t q6 = vreinterpretq_u32_u16(vzip1q_u16(p5, p7));
+    uint32x4_t q7 = vreinterpretq_u32_u16(vzip2q_u16(p5, p7));
+
+    out[0] = vreinterpretq_u8_u32(vzip1q_u32(q0, q2));
+    out[1] = vreinterpretq_u8_u32(vzip2q_u32(q0, q2));
+    out[2] = vreinterpretq_u8_u32(vzip1q_u32(q1, q3));
+    out[3] = vreinterpretq_u8_u32(vzip2q_u32(q1, q3));
+    out[4] = vreinterpretq_u8_u32(vzip1q_u32(q4, q6));
+    out[5] = vreinterpretq_u8_u32(vzip2q_u32(q4, q6));
+    out[6] = vreinterpretq_u8_u32(vzip1q_u32(q5, q7));
+    out[7] = vreinterpretq_u8_u32(vzip2q_u32(q5, q7));
+}
+
 /* Decode 8 bit-rows of 16 bytes each (128 elements of a single byte-lane)
  * into 8 contiguous 16-byte vectors out[0..7] in element order. */
 static inline void bshuf_neon_decode_lane_128(
@@ -1230,82 +1262,28 @@ static inline void bshuf_neon_decode_lane_128(
     uint8x16_t v7 = vbslq_u8(mCC, u7, vshrq_n_u8(u5, 2));
 
     /* Stage 3: 4-bit interleave using single-instruction shift-insert. */
-    uint8x16_t w0 = vsliq_n_u8(v0, v4, 4);
-    uint8x16_t w4 = vsriq_n_u8(v4, v0, 4);
-    uint8x16_t w1 = vsliq_n_u8(v1, v5, 4);
-    uint8x16_t w5 = vsriq_n_u8(v5, v1, 4);
-    uint8x16_t w2 = vsliq_n_u8(v2, v6, 4);
-    uint8x16_t w6 = vsriq_n_u8(v6, v2, 4);
-    uint8x16_t w3 = vsliq_n_u8(v3, v7, 4);
-    uint8x16_t w7 = vsriq_n_u8(v7, v3, 4);
+    uint8x16_t w[8];
+    w[0] = vsliq_n_u8(v0, v4, 4);
+    w[4] = vsriq_n_u8(v4, v0, 4);
+    w[1] = vsliq_n_u8(v1, v5, 4);
+    w[5] = vsriq_n_u8(v5, v1, 4);
+    w[2] = vsliq_n_u8(v2, v6, 4);
+    w[6] = vsriq_n_u8(v6, v2, 4);
+    w[3] = vsliq_n_u8(v3, v7, 4);
+    w[7] = vsriq_n_u8(v7, v3, 4);
 
     /* Stage 4: 8x16 byte transpose into 128 contiguous element bytes. */
-    uint16x8_t p0 = vreinterpretq_u16_u8(vzip1q_u8(w0, w1));
-    uint16x8_t p1 = vreinterpretq_u16_u8(vzip2q_u8(w0, w1));
-    uint16x8_t p2 = vreinterpretq_u16_u8(vzip1q_u8(w2, w3));
-    uint16x8_t p3 = vreinterpretq_u16_u8(vzip2q_u8(w2, w3));
-    uint16x8_t p4 = vreinterpretq_u16_u8(vzip1q_u8(w4, w5));
-    uint16x8_t p5 = vreinterpretq_u16_u8(vzip2q_u8(w4, w5));
-    uint16x8_t p6 = vreinterpretq_u16_u8(vzip1q_u8(w6, w7));
-    uint16x8_t p7 = vreinterpretq_u16_u8(vzip2q_u8(w6, w7));
-
-    uint32x4_t q0 = vreinterpretq_u32_u16(vzip1q_u16(p0, p2));
-    uint32x4_t q1 = vreinterpretq_u32_u16(vzip2q_u16(p0, p2));
-    uint32x4_t q2 = vreinterpretq_u32_u16(vzip1q_u16(p4, p6));
-    uint32x4_t q3 = vreinterpretq_u32_u16(vzip2q_u16(p4, p6));
-    uint32x4_t q4 = vreinterpretq_u32_u16(vzip1q_u16(p1, p3));
-    uint32x4_t q5 = vreinterpretq_u32_u16(vzip2q_u16(p1, p3));
-    uint32x4_t q6 = vreinterpretq_u32_u16(vzip1q_u16(p5, p7));
-    uint32x4_t q7 = vreinterpretq_u32_u16(vzip2q_u16(p5, p7));
-
-    out[0] = vreinterpretq_u8_u32(vzip1q_u32(q0, q2));
-    out[1] = vreinterpretq_u8_u32(vzip2q_u32(q0, q2));
-    out[2] = vreinterpretq_u8_u32(vzip1q_u32(q1, q3));
-    out[3] = vreinterpretq_u8_u32(vzip2q_u32(q1, q3));
-    out[4] = vreinterpretq_u8_u32(vzip1q_u32(q4, q6));
-    out[5] = vreinterpretq_u8_u32(vzip2q_u32(q4, q6));
-    out[6] = vreinterpretq_u8_u32(vzip1q_u32(q5, q7));
-    out[7] = vreinterpretq_u8_u32(vzip2q_u32(q5, q7));
+    bshuf_neon_zip_8x16(w, out);
 }
 
 /* Transpose 8 byte-lanes of 16 elements (8x16 -> 16x8) in registers. */
 static inline void bshuf_neon_interleave_8x16(
         const uint8_t tile[8][128], size_t k, uint8x16_t z[8]) {
-    uint8x16_t a0 = vld1q_u8(tile[0] + k * 16);
-    uint8x16_t a1 = vld1q_u8(tile[1] + k * 16);
-    uint8x16_t a2 = vld1q_u8(tile[2] + k * 16);
-    uint8x16_t a3 = vld1q_u8(tile[3] + k * 16);
-    uint8x16_t a4 = vld1q_u8(tile[4] + k * 16);
-    uint8x16_t a5 = vld1q_u8(tile[5] + k * 16);
-    uint8x16_t a6 = vld1q_u8(tile[6] + k * 16);
-    uint8x16_t a7 = vld1q_u8(tile[7] + k * 16);
-
-    uint16x8_t p0 = vreinterpretq_u16_u8(vzip1q_u8(a0, a1));
-    uint16x8_t p1 = vreinterpretq_u16_u8(vzip2q_u8(a0, a1));
-    uint16x8_t p2 = vreinterpretq_u16_u8(vzip1q_u8(a2, a3));
-    uint16x8_t p3 = vreinterpretq_u16_u8(vzip2q_u8(a2, a3));
-    uint16x8_t p4 = vreinterpretq_u16_u8(vzip1q_u8(a4, a5));
-    uint16x8_t p5 = vreinterpretq_u16_u8(vzip2q_u8(a4, a5));
-    uint16x8_t p6 = vreinterpretq_u16_u8(vzip1q_u8(a6, a7));
-    uint16x8_t p7 = vreinterpretq_u16_u8(vzip2q_u8(a6, a7));
-
-    uint32x4_t q0 = vreinterpretq_u32_u16(vzip1q_u16(p0, p2));
-    uint32x4_t q1 = vreinterpretq_u32_u16(vzip2q_u16(p0, p2));
-    uint32x4_t q2 = vreinterpretq_u32_u16(vzip1q_u16(p4, p6));
-    uint32x4_t q3 = vreinterpretq_u32_u16(vzip2q_u16(p4, p6));
-    uint32x4_t q4 = vreinterpretq_u32_u16(vzip1q_u16(p1, p3));
-    uint32x4_t q5 = vreinterpretq_u32_u16(vzip2q_u16(p1, p3));
-    uint32x4_t q6 = vreinterpretq_u32_u16(vzip1q_u16(p5, p7));
-    uint32x4_t q7 = vreinterpretq_u32_u16(vzip2q_u16(p5, p7));
-
-    z[0] = vreinterpretq_u8_u32(vzip1q_u32(q0, q2));
-    z[1] = vreinterpretq_u8_u32(vzip2q_u32(q0, q2));
-    z[2] = vreinterpretq_u8_u32(vzip1q_u32(q1, q3));
-    z[3] = vreinterpretq_u8_u32(vzip2q_u32(q1, q3));
-    z[4] = vreinterpretq_u8_u32(vzip1q_u32(q4, q6));
-    z[5] = vreinterpretq_u8_u32(vzip2q_u32(q4, q6));
-    z[6] = vreinterpretq_u8_u32(vzip1q_u32(q5, q7));
-    z[7] = vreinterpretq_u8_u32(vzip2q_u32(q5, q7));
+    uint8x16_t a[8];
+    for (size_t c = 0; c < 8; c++) {
+        a[c] = vld1q_u8(tile[c] + k * 16);
+    }
+    bshuf_neon_zip_8x16(a, z);
 }
 
 /* Tail decoder for remaining 8-element groups (< 128 elements). */
