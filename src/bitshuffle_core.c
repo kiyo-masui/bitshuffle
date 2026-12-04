@@ -127,24 +127,28 @@ int bshuf_using_AVX512(void) {
     }
 
 /* Transpose of an array of arbitrarily typed elements. */
-#define TRANS_ELEM_TYPE(in, out, lda, ldb, type_t) {                        \
+#define TRANS_ELEM_TYPE(in, out, lda, ldb, type_t)                          \
+    do {                                                                    \
         size_t ii, jj, kk;                                                  \
-        const type_t* in_type = (const type_t*) in;                                 \
-        type_t* out_type = (type_t*) out;                                   \
-        for(ii = 0; ii + 7 < lda; ii += 8) {                                \
-            for(jj = 0; jj < ldb; jj++) {                                   \
-                for(kk = 0; kk < 8; kk++) {                                 \
-                    out_type[jj*lda + ii + kk] =                            \
-                        in_type[ii*ldb + kk * ldb + jj];                    \
+        const char *in_b = (const char *)(in);                              \
+        char *out_b = (char *)(out);                                        \
+        const size_t tsz = sizeof(type_t);                                  \
+        for (ii = 0; ii + 7 < (lda); ii += 8) {                             \
+            for (jj = 0; jj < (ldb); jj++) {                                \
+                for (kk = 0; kk < 8; kk++) {                                \
+                    memcpy(&out_b[((jj) * (lda) + ii + kk) * tsz],          \
+                           &in_b[(ii * (ldb) + kk * (ldb) + jj) * tsz],     \
+                           tsz);                                            \
                 }                                                           \
             }                                                               \
         }                                                                   \
-        for(ii = lda - lda % 8; ii < lda; ii ++) {                          \
-            for(jj = 0; jj < ldb; jj++) {                                   \
-                out_type[jj*lda + ii] = in_type[ii*ldb + jj];                            \
+        for (ii = (lda) - (lda) % 8; ii < (lda); ii++) {                    \
+            for (jj = 0; jj < (ldb); jj++) {                                \
+                memcpy(&out_b[((jj) * (lda) + ii) * tsz],                   \
+                       &in_b[(ii * (ldb) + jj) * tsz], tsz);                \
             }                                                               \
         }                                                                   \
-    }
+    } while (0)
 
 
 /* Memory copy with bshuf call signature. For testing and profiling. */
