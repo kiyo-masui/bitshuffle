@@ -1,0 +1,247 @@
+name: C Sanitizer & SIMD Verification
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sanitizers-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arm64-sanitizers:
+    name: ARM64 (${{ matrix.os }} / ${{ matrix.cc }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            cc: gcc
+            strict_flags: "-Wall -Wextra -Wcast-qual -Wcast-align=strict -Wconversion -Wsign-conversion -Wshadow -Werror"
+          - os: ubuntu-24.04-arm
+            cc: clang
+            strict_flags: "-Wall -Wextra -Wcast-qual -Wcast-align -Wconversion -Wsign-conversion -Wshadow -Werror"
+          - os: macos-latest
+            cc: clang
+            strict_flags: "-Wall -Wextra -Wcast-qual -Wcast-align -Wconversion -Wsign-conversion -Wshadow -Werror"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure compiler is installed (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v "${{ matrix.cc }}" >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y "${{ matrix.cc }}"
+          fi
+          ${{ matrix.cc }} --version
+
+      - name: Print compiler version (macOS)
+        if: runner.os == 'macOS'
+        run: ${{ matrix.cc }} --version
+
+      - name: Combined ASan + UBSan (-O1)
+        env:
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+          ASAN_OPTIONS: "halt_on_error=1"
+        run: |
+          set -euo pipefail
+          CC="${{ matrix.cc }}"
+          SAN_FLAGS="-O1 -g -std=c99 -fstrict-aliasing -fsanitize=address,undefined,bounds,object-size -fno-sanitize-recover=all"
+          SRCS="src/bitshuffle_core.c src/bitshuffle.c src/iochain.c lz4/lz4.c"
+
+          $CC $SAN_FLAGS ${{ matrix.strict_flags }} -Isrc -Ilz4 -c tests/test_sanitizers.c -o test_sanitizers.o
+          $CC $SAN_FLAGS -Isrc -Ilz4 $SRCS test_sanitizers.o -o test_sanitizers_asan_ubsan
+          ./test_sanitizers_asan_ubsan
+
+          if [ -f tests/test_neon_kernels.c ]; then
+            echo "Running tests/test_neon_kernels.c (ASan + UBSan)"
+            $CC $SAN_FLAGS -DBSHUF_UBSAN -Isrc -Ilz4 $SRCS tests/test_neon_kernels.c -o test_neon_kernels_asan_ubsan
+            ./test_neon_kernels_asan_ubsan
+          fi
+
+      - name: Standalone UBSan without ASan (-O1)
+        env:
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: |
+          set -euo pipefail
+          CC="${{ matrix.cc }}"
+          SAN_FLAGS="-O1 -g -std=c99 -fstrict-aliasing -fsanitize=undefined,bounds,object-size -fno-sanitize-recover=all"
+          SRCS="src/bitshuffle_core.c src/bitshuffle.c src/iochain.c lz4/lz4.c"
+
+          $CC $SAN_FLAGS ${{ matrix.strict_flags }} -Isrc -Ilz4 -c tests/test_sanitizers.c -o test_sanitizers.o
+          $CC $SAN_FLAGS -Isrc -Ilz4 $SRCS test_sanitizers.o -o test_sanitizers_ubsan
+          ./test_sanitizers_ubsan
+
+          if [ -f tests/test_neon_kernels.c ]; then
+            echo "Running tests/test_neon_kernels.c (standalone UBSan)"
+            $CC $SAN_FLAGS -DBSHUF_UBSAN -Isrc -Ilz4 $SRCS tests/test_neon_kernels.c -o test_neon_kernels_ubsan
+            ./test_neon_kernels_ubsan
+          fi
+
+      - name: Release-level -O3 -fstrict-aliasing UBSan (GCC)
+        if: matrix.cc == 'gcc'
+        env:
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: |
+          set -euo pipefail
+          CC="${{ matrix.cc }}"
+          SAN_FLAGS="-O3 -g -std=c99 -fstrict-aliasing -fsanitize=undefined,bounds,object-size -fno-sanitize-recover=all"
+          SRCS="src/bitshuffle_core.c src/bitshuffle.c src/iochain.c lz4/lz4.c"
+
+          $CC $SAN_FLAGS ${{ matrix.strict_flags }} -Isrc -Ilz4 -c tests/test_sanitizers.c -o test_sanitizers.o
+          $CC $SAN_FLAGS -Isrc -Ilz4 $SRCS test_sanitizers.o -o test_sanitizers_o3_ubsan
+          ./test_sanitizers_o3_ubsan
+
+          if [ -f tests/test_neon_kernels.c ]; then
+            echo "Running tests/test_neon_kernels.c (-O3 UBSan)"
+            $CC $SAN_FLAGS -DBSHUF_UBSAN -Isrc -Ilz4 $SRCS tests/test_neon_kernels.c -o test_neon_kernels_o3_ubsan
+            ./test_neon_kernels_o3_ubsan
+          fi
+
+      - name: Combined ASan + UBSan with ZSTD (-O1)
+        env:
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+          ASAN_OPTIONS: "halt_on_error=1"
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 zstd
+          CC="${{ matrix.cc }}"
+          SAN_FLAGS="-O1 -g -std=c99 -fstrict-aliasing -fsanitize=address,undefined,bounds,object-size -fno-sanitize-recover=all"
+          SRCS="src/bitshuffle_core.c src/bitshuffle.c src/iochain.c lz4/lz4.c"
+
+          mkdir -p zstd_objs
+          ZSTD_OBJS=""
+          for f in zstd/lib/common/*.c zstd/lib/compress/*.c zstd/lib/decompress/*.c; do
+            obj="zstd_objs/$(echo "$f" | tr '/' '_').o"
+            $CC -O1 -g -fsanitize=address -DZSTD_DISABLE_ASM -Izstd/lib -c "$f" -o "$obj"
+            ZSTD_OBJS="$ZSTD_OBJS $obj"
+          done
+
+          $CC $SAN_FLAGS ${{ matrix.strict_flags }} -DZSTD_SUPPORT -Isrc -Ilz4 -Izstd/lib -c tests/test_sanitizers.c -o test_sanitizers_zstd.o
+          $CC $SAN_FLAGS -DZSTD_SUPPORT -Isrc -Ilz4 -Izstd/lib $SRCS $ZSTD_OBJS test_sanitizers_zstd.o -o test_sanitizers_zstd
+          ./test_sanitizers_zstd
+
+      - name: Big-endian AArch64 preprocessor compile check (no execution)
+        run: |
+          set -euo pipefail
+          mkdir -p be_inc/gnu
+          touch be_inc/gnu/stubs-lp64_be.h
+          ${{ matrix.cc }} -c -O1 -g -std=c99 -fstrict-aliasing -D__AARCH64EB__ -Ibe_inc -Isrc src/bitshuffle_core.c -o bitshuffle_core_eb.o
+
+  x86-64-sanitizers:
+    name: x86_64 (ubuntu-latest / ${{ matrix.cc }} / ${{ matrix.isa }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc
+            isa: scalar
+            isa_flags: "-mno-sse2"
+            strict_flags: "-Wall -Wextra -Wcast-qual -Wcast-align=strict -Wconversion -Wsign-conversion -Wshadow -Werror"
+          - cc: gcc
+            isa: sse2
+            isa_flags: "-msse2 -mno-avx2"
+            strict_flags: "-Wall -Wextra -Wcast-qual -Wcast-align=strict -Wconversion -Wsign-conversion -Wshadow -Werror"
+          - cc: gcc
+            isa: avx2
+            isa_flags: "-mavx2"
+            strict_flags: "-Wall -Wextra -Wcast-qual -Wcast-align=strict -Wconversion -Wsign-conversion -Wshadow -Werror"
+          - cc: clang
+            isa: scalar
+            isa_flags: "-mno-sse2"
+            strict_flags: "-Wall -Wextra -Wcast-qual -Wcast-align -Wconversion -Wsign-conversion -Wshadow -Werror"
+          - cc: clang
+            isa: sse2
+            isa_flags: "-msse2 -mno-avx2"
+            strict_flags: "-Wall -Wextra -Wcast-qual -Wcast-align -Wconversion -Wsign-conversion -Wshadow -Werror"
+          - cc: clang
+            isa: avx2
+            isa_flags: "-mavx2"
+            strict_flags: "-Wall -Wextra -Wcast-qual -Wcast-align -Wconversion -Wsign-conversion -Wshadow -Werror"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure compiler is installed
+        run: |
+          if ! command -v "${{ matrix.cc }}" >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y "${{ matrix.cc }}"
+          fi
+          ${{ matrix.cc }} --version
+
+      - name: Combined ASan + UBSan (-O1)
+        env:
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+          ASAN_OPTIONS: "halt_on_error=1"
+        run: |
+          set -euo pipefail
+          CC="${{ matrix.cc }}"
+          SAN_FLAGS="-O1 -g -std=c99 -fstrict-aliasing ${{ matrix.isa_flags }} -fsanitize=address,undefined,bounds,object-size -fno-sanitize-recover=all"
+          SRCS="src/bitshuffle_core.c src/bitshuffle.c src/iochain.c lz4/lz4.c"
+
+          $CC $SAN_FLAGS ${{ matrix.strict_flags }} -Isrc -Ilz4 -c tests/test_sanitizers.c -o test_sanitizers.o
+          $CC $SAN_FLAGS -Isrc -Ilz4 $SRCS test_sanitizers.o -o test_sanitizers_asan_ubsan
+          ./test_sanitizers_asan_ubsan
+
+      - name: Standalone UBSan without ASan (-O1)
+        env:
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: |
+          set -euo pipefail
+          CC="${{ matrix.cc }}"
+          SAN_FLAGS="-O1 -g -std=c99 -fstrict-aliasing ${{ matrix.isa_flags }} -fsanitize=undefined,bounds,object-size -fno-sanitize-recover=all"
+          SRCS="src/bitshuffle_core.c src/bitshuffle.c src/iochain.c lz4/lz4.c"
+
+          $CC $SAN_FLAGS ${{ matrix.strict_flags }} -Isrc -Ilz4 -c tests/test_sanitizers.c -o test_sanitizers.o
+          $CC $SAN_FLAGS -Isrc -Ilz4 $SRCS test_sanitizers.o -o test_sanitizers_ubsan
+          ./test_sanitizers_ubsan
+
+      - name: Release-level -O3 -fstrict-aliasing UBSan (GCC)
+        if: matrix.cc == 'gcc'
+        env:
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: |
+          set -euo pipefail
+          CC="${{ matrix.cc }}"
+          SAN_FLAGS="-O3 -g -std=c99 -fstrict-aliasing ${{ matrix.isa_flags }} -fsanitize=undefined,bounds,object-size -fno-sanitize-recover=all"
+          SRCS="src/bitshuffle_core.c src/bitshuffle.c src/iochain.c lz4/lz4.c"
+
+          $CC $SAN_FLAGS ${{ matrix.strict_flags }} -Isrc -Ilz4 -c tests/test_sanitizers.c -o test_sanitizers.o
+          $CC $SAN_FLAGS -Isrc -Ilz4 $SRCS test_sanitizers.o -o test_sanitizers_o3_ubsan
+          ./test_sanitizers_o3_ubsan
+
+      - name: Combined ASan + UBSan with ZSTD (-O1)
+        env:
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+          ASAN_OPTIONS: "halt_on_error=1"
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 zstd
+          CC="${{ matrix.cc }}"
+          SAN_FLAGS="-O1 -g -std=c99 -fstrict-aliasing ${{ matrix.isa_flags }} -fsanitize=address,undefined,bounds,object-size -fno-sanitize-recover=all"
+          SRCS="src/bitshuffle_core.c src/bitshuffle.c src/iochain.c lz4/lz4.c"
+
+          mkdir -p zstd_objs
+          ZSTD_OBJS=""
+          for f in zstd/lib/common/*.c zstd/lib/compress/*.c zstd/lib/decompress/*.c; do
+            obj="zstd_objs/$(echo "$f" | tr '/' '_').o"
+            $CC -O1 -g -fsanitize=address -DZSTD_DISABLE_ASM -Izstd/lib -c "$f" -o "$obj"
+            ZSTD_OBJS="$ZSTD_OBJS $obj"
+          done
+
+          $CC $SAN_FLAGS ${{ matrix.strict_flags }} -DZSTD_SUPPORT -Isrc -Ilz4 -Izstd/lib -c tests/test_sanitizers.c -o test_sanitizers_zstd.o
+          $CC $SAN_FLAGS -DZSTD_SUPPORT -Isrc -Ilz4 -Izstd/lib $SRCS $ZSTD_OBJS test_sanitizers_zstd.o -o test_sanitizers_zstd
+          ./test_sanitizers_zstd

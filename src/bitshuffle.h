@@ -101,7 +101,8 @@ int64_t bshuf_compress_lz4(const void* in, void* out, const size_t size, const s
  * Parameters
  * ----------
  *  in : input buffer
- *  out : output buffer, must be of size * elem_size bytes
+ *  out : output buffer, must be of size * elem_size bytes. Contents are
+ *        undefined if an error is returned.
  *  size : number of elements in input
  *  elem_size : element size of typed data
  *  block_size : Process in blocks of this many elements. Pass 0 to
@@ -182,7 +183,8 @@ int64_t bshuf_compress_zstd(const void* in, void* out, const size_t size, const 
  * Parameters
  * ----------
  *  in : input buffer
- *  out : output buffer, must be of size * elem_size bytes
+ *  out : output buffer, must be of size * elem_size bytes. Contents are
+ *        undefined if an error is returned.
  *  size : number of elements in input
  *  elem_size : element size of typed data
  *  block_size : Process in blocks of this many elements. Pass 0 to
