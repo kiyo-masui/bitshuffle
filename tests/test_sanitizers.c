@@ -806,13 +806,13 @@ static void test_decode_stack_threshold(void) {
         }
         int64_t rc_c = bshuf_compress_lz4(in, lz4_comp, size, elem_size, block_size);
         if (rc_c < 0 || (size_t)rc_c > lz4_bound) {
-            fail_msg("threshold_lz4_comp", size, elem_size, 0U, 0U, 0U,
+            fail_msg("threshold_lz4_comp", size, elem_size, block_size, 0U, 0U,
                      "LZ4 compress failed");
         } else {
             memset(out, 0xCC, nbytes);
             int64_t rc_d = bshuf_decompress_lz4(lz4_comp, out, size, elem_size, block_size);
             if (rc_d != rc_c || memcmp(in, out, nbytes) != 0) {
-                fail_msg("threshold_lz4_decomp", size, elem_size, 0U, 0U, 0U,
+                fail_msg("threshold_lz4_decomp", size, elem_size, block_size, 0U, 0U,
                          "LZ4 roundtrip mismatch across 8 KiB block threshold");
             }
         }
@@ -828,13 +828,13 @@ static void test_decode_stack_threshold(void) {
         }
         int64_t z_c = bshuf_compress_zstd(in, zstd_comp, size, elem_size, block_size, 1);
         if (z_c < 0 || (size_t)z_c > zstd_bound) {
-            fail_msg("threshold_zstd_comp", size, elem_size, 0U, 0U, 0U,
+            fail_msg("threshold_zstd_comp", size, elem_size, block_size, 0U, 0U,
                      "ZSTD compress failed");
         } else {
             memset(out, 0xCC, nbytes);
             int64_t z_d = bshuf_decompress_zstd(zstd_comp, out, size, elem_size, block_size);
             if (z_d != z_c || memcmp(in, out, nbytes) != 0) {
-                fail_msg("threshold_zstd_decomp", size, elem_size, 0U, 0U, 0U,
+                fail_msg("threshold_zstd_decomp", size, elem_size, block_size, 0U, 0U,
                          "ZSTD roundtrip mismatch across 8 KiB block threshold");
             }
         }
