@@ -126,11 +126,28 @@ int64_t bshuf_decompress_lz4_block(ioc_chain *C_ptr,
                      (void *)((char *)out + size * elem_size));
 
     if (nbytes_from_header < 0) return -91;
+    if (elem_size != 0 && size > SIZE_MAX / elem_size) return -1;
+    const size_t nbytes_uncomp = size * elem_size;
+
+#ifdef BSHUF_NEON_LE_AARCH64
+    if (nbytes_uncomp <= BSHUF_TARGET_BLOCK_SIZE_B) {
+        uint64_t stack_buf[BSHUF_TARGET_BLOCK_SIZE_B / sizeof(uint64_t)];
+        nbytes = LZ4_decompress_safe((const char*) in + 4, (char *) stack_buf,
+                                     nbytes_from_header, (int)nbytes_uncomp);
+        if (nbytes < 0) return nbytes - 1000;
+        if (nbytes != (int64_t)nbytes_uncomp) return -91;
+
+        count = bshuf_untrans_bit_elem(stack_buf, out, size, elem_size);
+        if (count < 0) return count;
+
+        return (int64_t)nbytes_from_header + 4;
+    }
+#endif
 
     nbytes = LZ4_decompress_safe((const char*) in + 4, (char *) out, nbytes_from_header,
-                                 size * elem_size);
+                                 (int)nbytes_uncomp);
     if (nbytes < 0) return nbytes - 1000;
-    if (nbytes != (int64_t)(size * elem_size)) return -91;
+    if (nbytes != (int64_t)nbytes_uncomp) return -91;
 
     count = bshuf_untrans_bit_elem(out, out, size, elem_size);
     if (count < 0) return count;
@@ -255,13 +272,32 @@ int64_t bshuf_decompress_zstd_block(ioc_chain *C_ptr,
             (void *)((char *)out + size * elem_size));
 
     if (nbytes_from_header < 0) return -91;
+    if (elem_size != 0 && size > SIZE_MAX / elem_size) return -1;
+    const size_t nbytes_uncomp = size * elem_size;
 
-    zstd_ret = ZSTD_decompressDCtx(dctx, out, size * elem_size,
+#ifdef BSHUF_NEON_LE_AARCH64
+    if (nbytes_uncomp <= BSHUF_TARGET_BLOCK_SIZE_B) {
+        uint64_t stack_buf[BSHUF_TARGET_BLOCK_SIZE_B / sizeof(uint64_t)];
+        zstd_ret = ZSTD_decompressDCtx(dctx, stack_buf, nbytes_uncomp,
+                (const char *)in + 4, (size_t)nbytes_from_header);
+        if (ZSTD_isError(zstd_ret)) {
+            return -(int64_t)(0 - zstd_ret) - 1000;
+        }
+        if (zstd_ret != nbytes_uncomp) return -91;
+
+        count = bshuf_untrans_bit_elem(stack_buf, out, size, elem_size);
+        if (count < 0) return count;
+
+        return (int64_t)nbytes_from_header + 4;
+    }
+#endif
+
+    zstd_ret = ZSTD_decompressDCtx(dctx, out, nbytes_uncomp,
             (const char *)in + 4, (size_t)nbytes_from_header);
     if (ZSTD_isError(zstd_ret)) {
         return -(int64_t)(0 - zstd_ret) - 1000;
     }
-    if (zstd_ret != size * elem_size) return -91;
+    if (zstd_ret != nbytes_uncomp) return -91;
 
     count = bshuf_untrans_bit_elem(out, out, size, elem_size);
     if (count < 0) return count;
