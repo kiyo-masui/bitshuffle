@@ -42,38 +42,63 @@ int64_t bshuf_compress_lz4_block(ioc_chain *C_ptr,
     size_t this_iter;
     const void *in;
     void *out;
+    size_t nbytes_uncomp = size * elem_size;
+    int dst_capacity = LZ4_compressBound((int)nbytes_uncomp);
+    uint64_t stack_bshuf[BSHUF_TARGET_BLOCK_SIZE_B / sizeof(uint64_t)];
+    uint64_t stack_lz4[(LZ4_COMPRESSBOUND(BSHUF_TARGET_BLOCK_SIZE_B) +
+                        sizeof(uint64_t) - 1) / sizeof(uint64_t)];
+    int need_free = 0;
 
-    tmp_buf_bshuf = malloc(size * elem_size);
-    if (tmp_buf_bshuf == NULL) return -1;
+    (void)option;
 
-    int dst_capacity = LZ4_compressBound(size * elem_size);
-    tmp_buf_lz4 = malloc(dst_capacity);
-    if (tmp_buf_lz4 == NULL){
-        free(tmp_buf_bshuf);
-        return -1;
+    if (dst_capacity <= 0) return -1;
+
+    if (nbytes_uncomp <= BSHUF_TARGET_BLOCK_SIZE_B) {
+        tmp_buf_bshuf = stack_bshuf;
+        tmp_buf_lz4 = stack_lz4;
+        dst_capacity = (int)sizeof(stack_lz4);
+    } else {
+        tmp_buf_bshuf = malloc(nbytes_uncomp);
+        if (tmp_buf_bshuf == NULL) return -1;
+        tmp_buf_lz4 = malloc((size_t)dst_capacity);
+        if (tmp_buf_lz4 == NULL) {
+            free(tmp_buf_bshuf);
+            return -1;
+        }
+        need_free = 1;
     }
-
 
     in = ioc_get_in(C_ptr, &this_iter);
-    ioc_set_next_in(C_ptr, &this_iter, (void*) ((char*) in + size * elem_size));
+    ioc_set_next_in(C_ptr, &this_iter, (void*) ((char*) in + nbytes_uncomp));
 
-    count = bshuf_trans_bit_elem(in, tmp_buf_bshuf, size, elem_size);
+    count = bshuf_trans_bit_elem_with_buf(in, tmp_buf_bshuf, size, elem_size,
+            tmp_buf_lz4);
     if (count < 0) {
-        free(tmp_buf_lz4);
-        free(tmp_buf_bshuf);
+        if (need_free) {
+            free(tmp_buf_lz4);
+            free(tmp_buf_bshuf);
+        }
         return count;
     }
-    nbytes = LZ4_compress_default((const char*) tmp_buf_bshuf, (char*) tmp_buf_lz4, size * elem_size, dst_capacity);
-    free(tmp_buf_bshuf);
-    CHECK_ERR_FREE_LZ(nbytes, tmp_buf_lz4);
+    nbytes = LZ4_compress_default((const char*) tmp_buf_bshuf,
+            (char*) tmp_buf_lz4, (int)nbytes_uncomp, dst_capacity);
+    if (need_free) {
+        free(tmp_buf_bshuf);
+    }
+    if (nbytes < 0) {
+        if (need_free) free(tmp_buf_lz4);
+        return nbytes - 1000;
+    }
 
     out = ioc_get_out(C_ptr, &this_iter);
     ioc_set_next_out(C_ptr, &this_iter, (void *) ((char *) out + nbytes + 4));
 
-    bshuf_write_uint32_BE(out, nbytes);
-    memcpy((char *) out + 4, tmp_buf_lz4, nbytes);
+    bshuf_write_uint32_BE(out, (uint32_t)nbytes);
+    memcpy((char *) out + 4, tmp_buf_lz4, (size_t)nbytes);
 
-    free(tmp_buf_lz4);
+    if (need_free) {
+        free(tmp_buf_lz4);
+    }
 
     return nbytes + 4;
 }
@@ -84,123 +109,200 @@ int64_t bshuf_decompress_lz4_block(ioc_chain *C_ptr,
         const size_t size, const size_t elem_size, const int option) {
 
     int64_t nbytes, count;
-    void *out, *tmp_buf;
+    void *out;
     const void *in;
     size_t this_iter;
     int32_t nbytes_from_header;
 
     in = ioc_get_in(C_ptr, &this_iter);
-    nbytes_from_header = bshuf_read_uint32_BE(in);
+    nbytes_from_header = (int32_t)bshuf_read_uint32_BE(in);
     ioc_set_next_in(C_ptr, &this_iter,
-            (void*) ((char*) in + nbytes_from_header + 4));
+                    (void *)((char *)in +
+                             (nbytes_from_header > 0 ? nbytes_from_header : 0) +
+                             4));
 
     out = ioc_get_out(C_ptr, &this_iter);
     ioc_set_next_out(C_ptr, &this_iter,
-            (void *) ((char *) out + size * elem_size));
+                     (void *)((char *)out + size * elem_size));
 
-    tmp_buf = malloc(size * elem_size);
-    if (tmp_buf == NULL) return -1;
+    if (nbytes_from_header < 0) return -91;
+    if (elem_size != 0 && size > SIZE_MAX / elem_size) return -1;
+    const size_t nbytes_uncomp = size * elem_size;
 
-    nbytes = LZ4_decompress_safe((const char*) in + 4, (char *) tmp_buf, nbytes_from_header,
-                                 size * elem_size);
-    CHECK_ERR_FREE_LZ(nbytes, tmp_buf);
-    if (nbytes != size * elem_size) {
-        free(tmp_buf);
-        return -91;
+#ifdef BSHUF_NEON_LE_AARCH64
+    if (nbytes_uncomp <= BSHUF_TARGET_BLOCK_SIZE_B) {
+        uint64_t stack_buf[BSHUF_TARGET_BLOCK_SIZE_B / sizeof(uint64_t)];
+        nbytes = LZ4_decompress_safe((const char*) in + 4, (char *) stack_buf,
+                                     nbytes_from_header, (int)nbytes_uncomp);
+        if (nbytes < 0) return nbytes - 1000;
+        if (nbytes != (int64_t)nbytes_uncomp) return -91;
+
+        count = bshuf_untrans_bit_elem(stack_buf, out, size, elem_size);
+        if (count < 0) return count;
+
+        return (int64_t)nbytes_from_header + 4;
     }
-    nbytes = nbytes_from_header;
+#endif
 
-    count = bshuf_untrans_bit_elem(tmp_buf, out, size, elem_size);
-    CHECK_ERR_FREE(count, tmp_buf);
-    nbytes += 4;
+    nbytes = LZ4_decompress_safe((const char*) in + 4, (char *) out, nbytes_from_header,
+                                 (int)nbytes_uncomp);
+    if (nbytes < 0) return nbytes - 1000;
+    if (nbytes != (int64_t)nbytes_uncomp) return -91;
 
-    free(tmp_buf);
-    return nbytes;
+    count = bshuf_untrans_bit_elem(out, out, size, elem_size);
+    if (count < 0) return count;
+
+    return (int64_t)nbytes_from_header + 4;
 }
 
 #ifdef ZSTD_SUPPORT
+static void *bshuf_zstd_create_cctx(void) {
+    return ZSTD_createCCtx();
+}
+
+static void bshuf_zstd_destroy_cctx(void *ctx) {
+    ZSTD_freeCCtx((ZSTD_CCtx *)ctx);
+}
+
+static void *bshuf_zstd_create_dctx(void) {
+    return ZSTD_createDCtx();
+}
+
+static void bshuf_zstd_destroy_dctx(void *ctx) {
+    ZSTD_freeDCtx((ZSTD_DCtx *)ctx);
+}
+
 /* Bitshuffle and compress a single block. */
 int64_t bshuf_compress_zstd_block(ioc_chain *C_ptr,
-        const size_t size, const size_t elem_size, const int comp_lvl) {
+        const size_t size, const size_t elem_size, const int comp_lvl, void *ctx) {
 
-    int64_t nbytes, count;
+    int64_t count;
+    size_t zstd_ret;
     void *tmp_buf_bshuf;
     void *tmp_buf_zstd;
     size_t this_iter;
     const void *in;
     void *out;
+    ZSTD_CCtx *cctx = (ZSTD_CCtx *)ctx;
+    size_t nbytes_uncomp = size * elem_size;
+    size_t tmp_buf_zstd_size = ZSTD_compressBound(nbytes_uncomp);
+    uint64_t stack_bshuf[BSHUF_TARGET_BLOCK_SIZE_B / sizeof(uint64_t)];
+    uint64_t stack_zstd[(ZSTD_COMPRESSBOUND(BSHUF_TARGET_BLOCK_SIZE_B) +
+                         sizeof(uint64_t) - 1) / sizeof(uint64_t)];
+    int need_free = 0;
 
-    tmp_buf_bshuf = malloc(size * elem_size);
-    if (tmp_buf_bshuf == NULL) return -1;
+    if (cctx == NULL) return -1;
 
-    size_t tmp_buf_zstd_size = ZSTD_compressBound(size * elem_size);
-    tmp_buf_zstd = malloc(tmp_buf_zstd_size);
-    if (tmp_buf_zstd == NULL){
-        free(tmp_buf_bshuf);
-        return -1;
+    if (nbytes_uncomp <= BSHUF_TARGET_BLOCK_SIZE_B) {
+        tmp_buf_bshuf = stack_bshuf;
+        tmp_buf_zstd = stack_zstd;
+        tmp_buf_zstd_size = sizeof(stack_zstd);
+    } else {
+        tmp_buf_bshuf = malloc(nbytes_uncomp);
+        if (tmp_buf_bshuf == NULL) return -1;
+        tmp_buf_zstd = malloc(tmp_buf_zstd_size);
+        if (tmp_buf_zstd == NULL) {
+            free(tmp_buf_bshuf);
+            return -1;
+        }
+        need_free = 1;
     }
 
     in = ioc_get_in(C_ptr, &this_iter);
-    ioc_set_next_in(C_ptr, &this_iter, (void*) ((char*) in + size * elem_size));
+    ioc_set_next_in(C_ptr, &this_iter,
+            (void *)(uintptr_t)((const char *)in + nbytes_uncomp));
 
-    count = bshuf_trans_bit_elem(in, tmp_buf_bshuf, size, elem_size);
+    count = bshuf_trans_bit_elem_with_buf(in, tmp_buf_bshuf, size, elem_size,
+            tmp_buf_zstd);
     if (count < 0) {
-        free(tmp_buf_zstd);
-        free(tmp_buf_bshuf);
+        if (need_free) {
+            free(tmp_buf_zstd);
+            free(tmp_buf_bshuf);
+        }
         return count;
     }
-    nbytes = ZSTD_compress(tmp_buf_zstd, tmp_buf_zstd_size, (const void*)tmp_buf_bshuf,  size * elem_size, comp_lvl);
-    free(tmp_buf_bshuf);
-    CHECK_ERR_FREE_LZ(nbytes, tmp_buf_zstd);
+    zstd_ret = ZSTD_compressCCtx(cctx, tmp_buf_zstd, tmp_buf_zstd_size,
+            tmp_buf_bshuf, nbytes_uncomp, comp_lvl);
+    if (need_free) {
+        free(tmp_buf_bshuf);
+    }
+    if (ZSTD_isError(zstd_ret)) {
+        if (need_free) free(tmp_buf_zstd);
+        return -(int64_t)(0 - zstd_ret) - 1000;
+    }
 
     out = ioc_get_out(C_ptr, &this_iter);
-    ioc_set_next_out(C_ptr, &this_iter, (void *) ((char *) out + nbytes + 4));
+    ioc_set_next_out(C_ptr, &this_iter, (void *)((char *)out + zstd_ret + 4));
 
-    bshuf_write_uint32_BE(out, nbytes);
-    memcpy((char *) out + 4, tmp_buf_zstd, nbytes);
+    bshuf_write_uint32_BE(out, (uint32_t)zstd_ret);
+    memcpy((char *)out + 4, tmp_buf_zstd, zstd_ret);
 
-    free(tmp_buf_zstd);
+    if (need_free) {
+        free(tmp_buf_zstd);
+    }
 
-    return nbytes + 4;
+    return (int64_t)zstd_ret + 4;
 }
 
 
 /* Decompress and bitunshuffle a single block. */
 int64_t bshuf_decompress_zstd_block(ioc_chain *C_ptr,
-        const size_t size, const size_t elem_size, const int option) {
+        const size_t size, const size_t elem_size, const int option, void *ctx) {
 
-    int64_t nbytes, count;
-    void *out, *tmp_buf;
+    int64_t count;
+    size_t zstd_ret;
+    void *out;
     const void *in;
     size_t this_iter;
     int32_t nbytes_from_header;
+    ZSTD_DCtx *dctx = (ZSTD_DCtx *)ctx;
+    (void)option;
+
+    if (dctx == NULL) return -1;
 
     in = ioc_get_in(C_ptr, &this_iter);
-    nbytes_from_header = bshuf_read_uint32_BE(in);
+    nbytes_from_header = (int32_t)bshuf_read_uint32_BE(in);
     ioc_set_next_in(C_ptr, &this_iter,
-            (void*) ((char*) in + nbytes_from_header + 4));
+            (void *)(uintptr_t)((const char *)in +
+                                (nbytes_from_header > 0 ? nbytes_from_header : 0) +
+                                4));
 
     out = ioc_get_out(C_ptr, &this_iter);
     ioc_set_next_out(C_ptr, &this_iter,
-            (void *) ((char *) out + size * elem_size));
+            (void *)((char *)out + size * elem_size));
 
-    tmp_buf = malloc(size * elem_size);
-    if (tmp_buf == NULL) return -1;
+    if (nbytes_from_header < 0) return -91;
+    if (elem_size != 0 && size > SIZE_MAX / elem_size) return -1;
+    const size_t nbytes_uncomp = size * elem_size;
 
-    nbytes = ZSTD_decompress(tmp_buf, size * elem_size, (void *)((char *) in + 4), nbytes_from_header);
-    CHECK_ERR_FREE_LZ(nbytes, tmp_buf);
-    if (nbytes != size * elem_size) {
-        free(tmp_buf);
-        return -91;
+#ifdef BSHUF_NEON_LE_AARCH64
+    if (nbytes_uncomp <= BSHUF_TARGET_BLOCK_SIZE_B) {
+        uint64_t stack_buf[BSHUF_TARGET_BLOCK_SIZE_B / sizeof(uint64_t)];
+        zstd_ret = ZSTD_decompressDCtx(dctx, stack_buf, nbytes_uncomp,
+                (const char *)in + 4, (size_t)nbytes_from_header);
+        if (ZSTD_isError(zstd_ret)) {
+            return -(int64_t)(0 - zstd_ret) - 1000;
+        }
+        if (zstd_ret != nbytes_uncomp) return -91;
+
+        count = bshuf_untrans_bit_elem(stack_buf, out, size, elem_size);
+        if (count < 0) return count;
+
+        return (int64_t)nbytes_from_header + 4;
     }
+#endif
 
-    nbytes = nbytes_from_header;
-    count = bshuf_untrans_bit_elem(tmp_buf, out, size, elem_size);
-    CHECK_ERR_FREE(count, tmp_buf);
-    nbytes += 4;
+    zstd_ret = ZSTD_decompressDCtx(dctx, out, nbytes_uncomp,
+            (const char *)in + 4, (size_t)nbytes_from_header);
+    if (ZSTD_isError(zstd_ret)) {
+        return -(int64_t)(0 - zstd_ret) - 1000;
+    }
+    if (zstd_ret != nbytes_uncomp) return -91;
 
-    free(tmp_buf);
-    return nbytes;
+    count = bshuf_untrans_bit_elem(out, out, size, elem_size);
+    if (count < 0) return count;
+
+    return (int64_t)nbytes_from_header + 4;
 }
 #endif // ZSTD_SUPPORT
 
@@ -271,14 +373,16 @@ size_t bshuf_compress_zstd_bound(const size_t size,
 
 int64_t bshuf_compress_zstd(const void* in, void* out, const size_t size,
         const size_t elem_size, size_t block_size, const int comp_lvl) {
-    return bshuf_blocked_wrap_fun(&bshuf_compress_zstd_block, in, out, size,
-            elem_size, block_size, comp_lvl);
+    return bshuf_blocked_wrap_fun_ctx(&bshuf_compress_zstd_block,
+            &bshuf_zstd_create_cctx, &bshuf_zstd_destroy_cctx,
+            in, out, size, elem_size, block_size, comp_lvl);
 }
 
 
 int64_t bshuf_decompress_zstd(const void* in, void* out, const size_t size,
         const size_t elem_size, size_t block_size) {
-    return bshuf_blocked_wrap_fun(&bshuf_decompress_zstd_block, in, out, size,
-            elem_size, block_size, 0/*option*/);
+    return bshuf_blocked_wrap_fun_ctx(&bshuf_decompress_zstd_block,
+            &bshuf_zstd_create_dctx, &bshuf_zstd_destroy_dctx,
+            in, out, size, elem_size, block_size, 0/*option*/);
 }
 #endif // ZSTD_SUPPORT
