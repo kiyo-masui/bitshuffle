@@ -1988,14 +1988,13 @@ int64_t bshuf_blocked_wrap_fun(bshufBlockFunDef fun, const void* in, void* out,
     char *last_out;
 
 
-    ioc_chain C;
-    ioc_init(&C, in, out);
-
-
     if (block_size == 0) {
         block_size = bshuf_default_block_size(elem_size);
     }
     if (block_size % BSHUF_BLOCKED_MULT) return -81;
+
+    ioc_chain C;
+    ioc_init(&C, in, out);
 
 #if defined(_OPENMP)
     #pragma omp parallel for schedule(dynamic, 1) \
@@ -2003,7 +2002,12 @@ int64_t bshuf_blocked_wrap_fun(bshufBlockFunDef fun, const void* in, void* out,
 #endif
     for (ii = 0; ii < (omp_size_t)( size / block_size ); ii ++) {
         count = fun(&C, block_size, elem_size, option);
-        if (count < 0) err = count;
+        if (count < 0) {
+#if defined(_OPENMP)
+            #pragma omp critical(bshuf_blocked_err)
+#endif
+            err = count;
+        }
         cum_count += count;
     }
 
@@ -2015,7 +2019,10 @@ int64_t bshuf_blocked_wrap_fun(bshufBlockFunDef fun, const void* in, void* out,
         cum_count += count;
     }
 
-    if (err < 0) return err;
+    if (err < 0) {
+        ioc_destroy(&C);
+        return err;
+    }
 
     leftover_bytes = size % BSHUF_BLOCKED_MULT * elem_size;
     //this_iter;
