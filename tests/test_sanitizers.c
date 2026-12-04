@@ -109,7 +109,7 @@ static void ref_bitshuffle_block(const uint8_t *in, uint8_t *out, size_t size,
                 size_t src_bit = le ? bit : (7U - bit);
                 for (size_t k = 0; k < 8U; k++) {
                     uint8_t byte_val = in[(g * 8U + k) * elem_size + j];
-                    uint8_t b = (uint8_t)((byte_val >> src_bit) & 1U);
+                    unsigned int b = ((unsigned int)byte_val >> src_bit) & 1U;
                     if (le) {
                         packed |= (uint8_t)(b << k);
                     } else {
