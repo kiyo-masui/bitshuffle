@@ -129,19 +129,22 @@ int bshuf_using_AVX512(void) {
 /* Transpose of an array of arbitrarily typed elements. */
 #define TRANS_ELEM_TYPE(in, out, lda, ldb, type_t) {                        \
         size_t ii, jj, kk;                                                  \
-        const type_t* in_type = (const type_t*) in;                                 \
-        type_t* out_type = (type_t*) out;                                   \
+        const char* in_type = (const char*) in;                             \
+        char* out_type = (char*) out;                                       \
         for(ii = 0; ii + 7 < lda; ii += 8) {                                \
             for(jj = 0; jj < ldb; jj++) {                                   \
                 for(kk = 0; kk < 8; kk++) {                                 \
-                    out_type[jj*lda + ii + kk] =                            \
-                        in_type[ii*ldb + kk * ldb + jj];                    \
+                    memcpy(out_type + (jj*lda + ii + kk) * sizeof(type_t),  \
+                           in_type + (ii*ldb + kk * ldb + jj) * sizeof(type_t), \
+                           sizeof(type_t));                                 \
                 }                                                           \
             }                                                               \
         }                                                                   \
         for(ii = lda - lda % 8; ii < lda; ii ++) {                          \
             for(jj = 0; jj < ldb; jj++) {                                   \
-                out_type[jj*lda + ii] = in_type[ii*ldb + jj];                            \
+                memcpy(out_type + (jj*lda + ii) * sizeof(type_t),           \
+                       in_type + (ii*ldb + jj) * sizeof(type_t),            \
+                       sizeof(type_t));                                     \
             }                                                               \
         }                                                                   \
     }
@@ -202,7 +205,7 @@ int64_t bshuf_trans_byte_elem_scal(const void* in, void* out, const size_t size,
 int64_t bshuf_trans_bit_byte_remainder(const void* in, void* out, const size_t size,
          const size_t elem_size, const size_t start_byte) {
 
-    const uint64_t* in_b = (const uint64_t*) in;
+    const char* in_b = (const char*) in;
     uint8_t* out_b = (uint8_t*) out;
 
     uint64_t x, t;
@@ -220,7 +223,7 @@ int64_t bshuf_trans_bit_byte_remainder(const void* in, void* out, const size_t s
     CHECK_MULT_EIGHT(start_byte);
 
     for (ii = start_byte / 8; ii < nbyte_bitrow; ii ++) {
-        x = in_b[ii];
+        memcpy(&x, in_b + ii * sizeof(uint64_t), sizeof(uint64_t));
         if (little_endian) {
             TRANS_BIT_8X8(x, t);
         } else {
@@ -348,7 +351,7 @@ int64_t bshuf_shuffle_bit_eightelem_scal(const void* in, void* out,
 
     for (jj = 0; jj < 8 * elem_size; jj += 8) {
         for (ii = 0; ii + 8 * elem_size - 1 < nbyte; ii += 8 * elem_size) {
-            x = *((uint64_t*) &in_b[ii + jj]);
+            memcpy(&x, &in_b[ii + jj], sizeof(uint64_t));
             if (little_endian) {
                 TRANS_BIT_8X8(x, t);
             } else {
