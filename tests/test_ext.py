@@ -801,6 +801,22 @@ class TestUntransWithBuf(unittest.TestCase):
                         np.all(data.view(np.uint8) == unaligned_ip.view(np.uint8))
                     )
 
+    def test_untrans_with_buf_empty(self):
+        for dtype in TEST_DTYPES:
+            empty = np.empty(0, dtype=dtype)
+            res = ext.untrans_bit_elem_with_buf(empty)
+            self.assertEqual(res.shape, empty.shape)
+            self.assertEqual(res.dtype, empty.dtype)
+
+            out = np.empty_like(empty)
+            tmp = np.empty(0, dtype=np.uint8)
+            res2 = ext.untrans_bit_elem_with_buf(empty, out=out, tmp_buf=tmp)
+            self.assertTrue(res2 is out)
+            self.assertEqual(res2.size, 0)
+
+            res_ip = ext.untrans_bit_elem_with_buf(empty, out=empty, tmp_buf=tmp)
+            self.assertTrue(res_ip is empty)
+
     def test_untrans_with_buf_docstring(self):
         doc = ext.untrans_bit_elem_with_buf.__doc__
         self.assertIsNotNone(doc)
@@ -894,6 +910,27 @@ class TestDecompressBlockReuse(unittest.TestCase):
                         corrupted_neg_hdr,
                         data.shape,
                         data.dtype,
+                        block_size=block_size,
+                    )
+                self.assertEqual(cm.exception.args[1], -91)
+
+    def test_decompress_valid_block_wrong_size_returns_91(self):
+        compressors = [("lz4", ext.compress_lz4, ext.decompress_lz4)]
+        if __zstd__:
+            compressors.append(("zstd", ext.compress_zstd, ext.decompress_zstd))
+
+        for name, comp_fn, decomp_fn in compressors:
+            for short_n, expected_n, dtype, block_size in (
+                (512, 1024, np.int32, 0),
+                (2048, 4096, np.int64, 4096),
+            ):
+                short_data = np.arange(short_n, dtype=dtype)
+                short_comp = comp_fn(short_data, block_size=block_size)
+                with self.assertRaises(RuntimeError) as cm:
+                    decomp_fn(
+                        short_comp,
+                        (expected_n,),
+                        short_data.dtype,
                         block_size=block_size,
                     )
                 self.assertEqual(cm.exception.args[1], -91)
