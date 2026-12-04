@@ -65,6 +65,10 @@ void bshuf_write_uint32_BE(void* buf, uint32_t num);
 int64_t bshuf_untrans_bit_elem(const void* in, void* out, const size_t size,
         const size_t elem_size);
 
+/* Untranspose bits within elements using a caller-supplied scratch buffer.
+ * in may equal out (in-place). tmp_buf must hold at least size * elem_size
+ * bytes and must not overlap in or out. No alignment requirement.
+ * The same contract applies to the per-ISA *_with_buf helpers below. */
 int64_t bshuf_untrans_bit_elem_with_buf(const void* in, void* out, const size_t size,
         const size_t elem_size, void* tmp_buf);
 
