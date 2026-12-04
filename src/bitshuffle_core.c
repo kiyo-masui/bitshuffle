@@ -1178,6 +1178,361 @@ int64_t bshuf_shuffle_bit_eightelem_NEON(const void* in, void* out, const size_t
 }
 
 
+#ifdef BSHUF_NEON_LE
+
+static inline int bshuf_neon_ptrs_overlap(const void *a, const void *b,
+        size_t nbytes) {
+    if (nbytes == 0) return 0;
+    uintptr_t ua = (uintptr_t)a;
+    uintptr_t ub = (uintptr_t)b;
+    if (ua <= ub) {
+        return (ub - ua) < nbytes;
+    }
+    return (ua - ub) < nbytes;
+}
+
+/* Decode 8 bit-rows of 16 bytes each (128 elements of a single byte-lane)
+ * into 8 contiguous 16-byte vectors out[0..7] in element order. */
+static inline void bshuf_neon_decode_lane_128(
+        const uint8_t *in_b, size_t nbyte_row, size_t jj, uint8x16_t out[8]) {
+    uint8x16_t r0 = vld1q_u8(in_b + 0 * nbyte_row + jj);
+    uint8x16_t r1 = vld1q_u8(in_b + 1 * nbyte_row + jj);
+    uint8x16_t r2 = vld1q_u8(in_b + 2 * nbyte_row + jj);
+    uint8x16_t r3 = vld1q_u8(in_b + 3 * nbyte_row + jj);
+    uint8x16_t r4 = vld1q_u8(in_b + 4 * nbyte_row + jj);
+    uint8x16_t r5 = vld1q_u8(in_b + 5 * nbyte_row + jj);
+    uint8x16_t r6 = vld1q_u8(in_b + 6 * nbyte_row + jj);
+    uint8x16_t r7 = vld1q_u8(in_b + 7 * nbyte_row + jj);
+
+    const uint8x16_t m55 = vdupq_n_u8(0x55);
+    const uint8x16_t mAA = vdupq_n_u8(0xAA);
+    const uint8x16_t m33 = vdupq_n_u8(0x33);
+    const uint8x16_t mCC = vdupq_n_u8(0xCC);
+
+    /* Stage 1: 1-bit interleave across adjacent bit-planes. */
+    uint8x16_t u0 = vbslq_u8(m55, r0, vshlq_n_u8(r1, 1));
+    uint8x16_t u1 = vbslq_u8(mAA, r1, vshrq_n_u8(r0, 1));
+    uint8x16_t u2 = vbslq_u8(m55, r2, vshlq_n_u8(r3, 1));
+    uint8x16_t u3 = vbslq_u8(mAA, r3, vshrq_n_u8(r2, 1));
+    uint8x16_t u4 = vbslq_u8(m55, r4, vshlq_n_u8(r5, 1));
+    uint8x16_t u5 = vbslq_u8(mAA, r5, vshrq_n_u8(r4, 1));
+    uint8x16_t u6 = vbslq_u8(m55, r6, vshlq_n_u8(r7, 1));
+    uint8x16_t u7 = vbslq_u8(mAA, r7, vshrq_n_u8(r6, 1));
+
+    /* Stage 2: 2-bit interleave. */
+    uint8x16_t v0 = vbslq_u8(m33, u0, vshlq_n_u8(u2, 2));
+    uint8x16_t v2 = vbslq_u8(mCC, u2, vshrq_n_u8(u0, 2));
+    uint8x16_t v1 = vbslq_u8(m33, u1, vshlq_n_u8(u3, 2));
+    uint8x16_t v3 = vbslq_u8(mCC, u3, vshrq_n_u8(u1, 2));
+    uint8x16_t v4 = vbslq_u8(m33, u4, vshlq_n_u8(u6, 2));
+    uint8x16_t v6 = vbslq_u8(mCC, u6, vshrq_n_u8(u4, 2));
+    uint8x16_t v5 = vbslq_u8(m33, u5, vshlq_n_u8(u7, 2));
+    uint8x16_t v7 = vbslq_u8(mCC, u7, vshrq_n_u8(u5, 2));
+
+    /* Stage 3: 4-bit interleave using single-instruction shift-insert. */
+    uint8x16_t w0 = vsliq_n_u8(v0, v4, 4);
+    uint8x16_t w4 = vsriq_n_u8(v4, v0, 4);
+    uint8x16_t w1 = vsliq_n_u8(v1, v5, 4);
+    uint8x16_t w5 = vsriq_n_u8(v5, v1, 4);
+    uint8x16_t w2 = vsliq_n_u8(v2, v6, 4);
+    uint8x16_t w6 = vsriq_n_u8(v6, v2, 4);
+    uint8x16_t w3 = vsliq_n_u8(v3, v7, 4);
+    uint8x16_t w7 = vsriq_n_u8(v7, v3, 4);
+
+    /* Stage 4: 8x16 byte transpose into 128 contiguous element bytes. */
+    uint16x8_t p0 = vreinterpretq_u16_u8(vzip1q_u8(w0, w1));
+    uint16x8_t p1 = vreinterpretq_u16_u8(vzip2q_u8(w0, w1));
+    uint16x8_t p2 = vreinterpretq_u16_u8(vzip1q_u8(w2, w3));
+    uint16x8_t p3 = vreinterpretq_u16_u8(vzip2q_u8(w2, w3));
+    uint16x8_t p4 = vreinterpretq_u16_u8(vzip1q_u8(w4, w5));
+    uint16x8_t p5 = vreinterpretq_u16_u8(vzip2q_u8(w4, w5));
+    uint16x8_t p6 = vreinterpretq_u16_u8(vzip1q_u8(w6, w7));
+    uint16x8_t p7 = vreinterpretq_u16_u8(vzip2q_u8(w6, w7));
+
+    uint32x4_t q0 = vreinterpretq_u32_u16(vzip1q_u16(p0, p2));
+    uint32x4_t q1 = vreinterpretq_u32_u16(vzip2q_u16(p0, p2));
+    uint32x4_t q2 = vreinterpretq_u32_u16(vzip1q_u16(p4, p6));
+    uint32x4_t q3 = vreinterpretq_u32_u16(vzip2q_u16(p4, p6));
+    uint32x4_t q4 = vreinterpretq_u32_u16(vzip1q_u16(p1, p3));
+    uint32x4_t q5 = vreinterpretq_u32_u16(vzip2q_u16(p1, p3));
+    uint32x4_t q6 = vreinterpretq_u32_u16(vzip1q_u16(p5, p7));
+    uint32x4_t q7 = vreinterpretq_u32_u16(vzip2q_u16(p5, p7));
+
+    out[0] = vreinterpretq_u8_u32(vzip1q_u32(q0, q2));
+    out[1] = vreinterpretq_u8_u32(vzip2q_u32(q0, q2));
+    out[2] = vreinterpretq_u8_u32(vzip1q_u32(q1, q3));
+    out[3] = vreinterpretq_u8_u32(vzip2q_u32(q1, q3));
+    out[4] = vreinterpretq_u8_u32(vzip1q_u32(q4, q6));
+    out[5] = vreinterpretq_u8_u32(vzip2q_u32(q4, q6));
+    out[6] = vreinterpretq_u8_u32(vzip1q_u32(q5, q7));
+    out[7] = vreinterpretq_u8_u32(vzip2q_u32(q5, q7));
+}
+
+/* Transpose 8 byte-lanes of 16 elements (8x16 -> 16x8) in registers. */
+static inline void bshuf_neon_interleave_8x16(
+        const uint8_t tile[8][128], size_t k, uint8x16_t z[8]) {
+    uint8x16_t a0 = vld1q_u8(tile[0] + k * 16);
+    uint8x16_t a1 = vld1q_u8(tile[1] + k * 16);
+    uint8x16_t a2 = vld1q_u8(tile[2] + k * 16);
+    uint8x16_t a3 = vld1q_u8(tile[3] + k * 16);
+    uint8x16_t a4 = vld1q_u8(tile[4] + k * 16);
+    uint8x16_t a5 = vld1q_u8(tile[5] + k * 16);
+    uint8x16_t a6 = vld1q_u8(tile[6] + k * 16);
+    uint8x16_t a7 = vld1q_u8(tile[7] + k * 16);
+
+    uint16x8_t p0 = vreinterpretq_u16_u8(vzip1q_u8(a0, a1));
+    uint16x8_t p1 = vreinterpretq_u16_u8(vzip2q_u8(a0, a1));
+    uint16x8_t p2 = vreinterpretq_u16_u8(vzip1q_u8(a2, a3));
+    uint16x8_t p3 = vreinterpretq_u16_u8(vzip2q_u8(a2, a3));
+    uint16x8_t p4 = vreinterpretq_u16_u8(vzip1q_u8(a4, a5));
+    uint16x8_t p5 = vreinterpretq_u16_u8(vzip2q_u8(a4, a5));
+    uint16x8_t p6 = vreinterpretq_u16_u8(vzip1q_u8(a6, a7));
+    uint16x8_t p7 = vreinterpretq_u16_u8(vzip2q_u8(a6, a7));
+
+    uint32x4_t q0 = vreinterpretq_u32_u16(vzip1q_u16(p0, p2));
+    uint32x4_t q1 = vreinterpretq_u32_u16(vzip2q_u16(p0, p2));
+    uint32x4_t q2 = vreinterpretq_u32_u16(vzip1q_u16(p4, p6));
+    uint32x4_t q3 = vreinterpretq_u32_u16(vzip2q_u16(p4, p6));
+    uint32x4_t q4 = vreinterpretq_u32_u16(vzip1q_u16(p1, p3));
+    uint32x4_t q5 = vreinterpretq_u32_u16(vzip2q_u16(p1, p3));
+    uint32x4_t q6 = vreinterpretq_u32_u16(vzip1q_u16(p5, p7));
+    uint32x4_t q7 = vreinterpretq_u32_u16(vzip2q_u16(p5, p7));
+
+    z[0] = vreinterpretq_u8_u32(vzip1q_u32(q0, q2));
+    z[1] = vreinterpretq_u8_u32(vzip2q_u32(q0, q2));
+    z[2] = vreinterpretq_u8_u32(vzip1q_u32(q1, q3));
+    z[3] = vreinterpretq_u8_u32(vzip2q_u32(q1, q3));
+    z[4] = vreinterpretq_u8_u32(vzip1q_u32(q4, q6));
+    z[5] = vreinterpretq_u8_u32(vzip2q_u32(q4, q6));
+    z[6] = vreinterpretq_u8_u32(vzip1q_u32(q5, q7));
+    z[7] = vreinterpretq_u8_u32(vzip2q_u32(q5, q7));
+}
+
+/* Tail decoder for remaining 8-element groups (< 128 elements). */
+static inline void bshuf_neon_untrans_tail_8(const uint8_t *in_b,
+        uint8_t *out_b, size_t nbyte_row, size_t elem_size, size_t jj_start) {
+    for (size_t jj = jj_start; jj < nbyte_row; jj++) {
+        uint8_t *dst = out_b + jj * 8 * elem_size;
+        for (size_t ee = 0; ee < elem_size; ee++) {
+            const uint8_t *row_base = in_b + (ee * 8) * nbyte_row + jj;
+            uint64_t x =
+                ((uint64_t)row_base[0 * nbyte_row] << 0)  |
+                ((uint64_t)row_base[1 * nbyte_row] << 8)  |
+                ((uint64_t)row_base[2 * nbyte_row] << 16) |
+                ((uint64_t)row_base[3 * nbyte_row] << 24) |
+                ((uint64_t)row_base[4 * nbyte_row] << 32) |
+                ((uint64_t)row_base[5 * nbyte_row] << 40) |
+                ((uint64_t)row_base[6 * nbyte_row] << 48) |
+                ((uint64_t)row_base[7 * nbyte_row] << 56);
+            uint64_t tmp;
+            TRANS_BIT_8X8(x, tmp);
+            for (size_t k = 0; k < 8; k++) {
+                dst[k * elem_size + ee] = (uint8_t)(x >> (k * 8));
+            }
+        }
+    }
+}
+
+/* Fused single-pass NEON decode (requires non-overlapping in and out). */
+static int64_t bshuf_untrans_bit_elem_NEON_fused(const void* in, void* out,
+        const size_t size, const size_t elem_size) {
+    const uint8_t *in_b = (const uint8_t *)in;
+    uint8_t *out_b = (uint8_t *)out;
+    size_t nbyte_row = size / 8;
+    size_t jj = 0;
+
+    if (size == 0 || elem_size == 0) {
+        return 0;
+    }
+
+    if (elem_size == 1) {
+        for (; jj + 15 < nbyte_row; jj += 16) {
+            uint8x16_t b0[8];
+            bshuf_neon_decode_lane_128(in_b, nbyte_row, jj, b0);
+            uint8_t *dst = out_b + jj * 8;
+            for (size_t k = 0; k < 8; k++) {
+                vst1q_u8(dst + k * 16, b0[k]);
+            }
+        }
+    } else if (elem_size == 2) {
+        for (; jj + 15 < nbyte_row; jj += 16) {
+            uint8x16_t b0[8], b1[8];
+            bshuf_neon_decode_lane_128(in_b + 0 * 8 * nbyte_row, nbyte_row, jj, b0);
+            bshuf_neon_decode_lane_128(in_b + 1 * 8 * nbyte_row, nbyte_row, jj, b1);
+            uint8_t *dst = out_b + jj * 16;
+            for (size_t k = 0; k < 8; k++) {
+                uint8x16x2_t pair = {{b0[k], b1[k]}};
+                vst2q_u8(dst + k * 32, pair);
+            }
+        }
+    } else if (elem_size == 3) {
+        for (; jj + 15 < nbyte_row; jj += 16) {
+            uint8_t tile[3][128];
+            for (size_t ee = 0; ee < 3; ee++) {
+                uint8x16_t b[8];
+                bshuf_neon_decode_lane_128(in_b + ee * 8 * nbyte_row, nbyte_row, jj, b);
+                for (size_t k = 0; k < 8; k++) {
+                    vst1q_u8(tile[ee] + k * 16, b[k]);
+                }
+            }
+            uint8_t *dst = out_b + jj * 24;
+            for (size_t k = 0; k < 8; k++) {
+                uint8x16x3_t tri = {{
+                    vld1q_u8(tile[0] + k * 16),
+                    vld1q_u8(tile[1] + k * 16),
+                    vld1q_u8(tile[2] + k * 16)
+                }};
+                vst3q_u8(dst + k * 48, tri);
+            }
+        }
+    } else if (elem_size == 4) {
+        for (; jj + 15 < nbyte_row; jj += 16) {
+            uint8_t tile[4][128];
+            for (size_t ee = 0; ee < 4; ee++) {
+                uint8x16_t b[8];
+                bshuf_neon_decode_lane_128(in_b + ee * 8 * nbyte_row, nbyte_row, jj, b);
+                for (size_t k = 0; k < 8; k++) {
+                    vst1q_u8(tile[ee] + k * 16, b[k]);
+                }
+            }
+            uint8_t *dst = out_b + jj * 32;
+            for (size_t k = 0; k < 8; k++) {
+                uint8x16x4_t quad = {{
+                    vld1q_u8(tile[0] + k * 16),
+                    vld1q_u8(tile[1] + k * 16),
+                    vld1q_u8(tile[2] + k * 16),
+                    vld1q_u8(tile[3] + k * 16)
+                }};
+                vst4q_u8(dst + k * 64, quad);
+            }
+        }
+    } else if (elem_size == 8) {
+        for (; jj + 15 < nbyte_row; jj += 16) {
+            uint8_t tile[8][128];
+            for (size_t ee = 0; ee < 8; ee++) {
+                uint8x16_t b[8];
+                bshuf_neon_decode_lane_128(in_b + ee * 8 * nbyte_row, nbyte_row, jj, b);
+                for (size_t k = 0; k < 8; k++) {
+                    vst1q_u8(tile[ee] + k * 16, b[k]);
+                }
+            }
+            uint8_t *dst = out_b + jj * 64;
+            for (size_t k = 0; k < 8; k++) {
+                uint8x16_t z[8];
+                bshuf_neon_interleave_8x16(tile, k, z);
+                uint8_t *d = dst + k * 128;
+                for (size_t m = 0; m < 8; m++) {
+                    vst1q_u8(d + m * 16, z[m]);
+                }
+            }
+        }
+    } else {
+        for (; jj + 15 < nbyte_row; jj += 16) {
+            uint8_t *dst_tile = out_b + jj * 8 * elem_size;
+            size_t ee = 0;
+            for (; ee + 7 < elem_size; ee += 8) {
+                uint8_t tile[8][128];
+                for (size_t c = 0; c < 8; c++) {
+                    uint8x16_t b[8];
+                    bshuf_neon_decode_lane_128(
+                            in_b + (ee + c) * 8 * nbyte_row, nbyte_row, jj, b);
+                    for (size_t k = 0; k < 8; k++) {
+                        vst1q_u8(tile[c] + k * 16, b[k]);
+                    }
+                }
+                for (size_t k = 0; k < 8; k++) {
+                    uint8x16_t z[8];
+                    bshuf_neon_interleave_8x16(tile, k, z);
+                    uint8_t *d = dst_tile + (k * 16) * elem_size + ee;
+                    for (size_t m = 0; m < 8; m++) {
+                        vst1_u8(d + (2 * m + 0) * elem_size, vget_low_u8(z[m]));
+                        vst1_u8(d + (2 * m + 1) * elem_size, vget_high_u8(z[m]));
+                    }
+                }
+            }
+            if (ee + 3 < elem_size) {
+                uint8_t tile[4][128];
+                for (size_t c = 0; c < 4; c++) {
+                    uint8x16_t b[8];
+                    bshuf_neon_decode_lane_128(
+                            in_b + (ee + c) * 8 * nbyte_row, nbyte_row, jj, b);
+                    for (size_t k = 0; k < 8; k++) {
+                        vst1q_u8(tile[c] + k * 16, b[k]);
+                    }
+                }
+                for (size_t k = 0; k < 8; k++) {
+                    uint8x16_t a0 = vld1q_u8(tile[0] + k * 16);
+                    uint8x16_t a1 = vld1q_u8(tile[1] + k * 16);
+                    uint8x16_t a2 = vld1q_u8(tile[2] + k * 16);
+                    uint8x16_t a3 = vld1q_u8(tile[3] + k * 16);
+                    uint16x8_t p0 = vreinterpretq_u16_u8(vzip1q_u8(a0, a1));
+                    uint16x8_t p1 = vreinterpretq_u16_u8(vzip2q_u8(a0, a1));
+                    uint16x8_t p2 = vreinterpretq_u16_u8(vzip1q_u8(a2, a3));
+                    uint16x8_t p3 = vreinterpretq_u16_u8(vzip2q_u8(a2, a3));
+                    uint32x4_t z[4];
+                    z[0] = vreinterpretq_u32_u16(vzip1q_u16(p0, p2));
+                    z[1] = vreinterpretq_u32_u16(vzip2q_u16(p0, p2));
+                    z[2] = vreinterpretq_u32_u16(vzip1q_u16(p1, p3));
+                    z[3] = vreinterpretq_u32_u16(vzip2q_u16(p1, p3));
+                    uint8_t *d = dst_tile + (k * 16) * elem_size + ee;
+                    for (size_t m = 0; m < 4; m++) {
+                        bshuf_neon_store_u32(d + (4 * m + 0) * elem_size,
+                                vgetq_lane_u32(z[m], 0));
+                        bshuf_neon_store_u32(d + (4 * m + 1) * elem_size,
+                                vgetq_lane_u32(z[m], 1));
+                        bshuf_neon_store_u32(d + (4 * m + 2) * elem_size,
+                                vgetq_lane_u32(z[m], 2));
+                        bshuf_neon_store_u32(d + (4 * m + 3) * elem_size,
+                                vgetq_lane_u32(z[m], 3));
+                    }
+                }
+                ee += 4;
+            }
+            if (ee + 1 < elem_size) {
+                uint8x16_t b0[8], b1[8];
+                bshuf_neon_decode_lane_128(
+                        in_b + (ee + 0) * 8 * nbyte_row, nbyte_row, jj, b0);
+                bshuf_neon_decode_lane_128(
+                        in_b + (ee + 1) * 8 * nbyte_row, nbyte_row, jj, b1);
+                for (size_t k = 0; k < 8; k++) {
+                    uint16x8_t z0 = vreinterpretq_u16_u8(vzip1q_u8(b0[k], b1[k]));
+                    uint16x8_t z1 = vreinterpretq_u16_u8(vzip2q_u8(b0[k], b1[k]));
+                    uint8_t *d = dst_tile + (k * 16) * elem_size + ee;
+                    uint16_t tmp[16];
+                    vst1q_u16(tmp, z0);
+                    vst1q_u16(tmp + 8, z1);
+                    for (size_t m = 0; m < 16; m++) {
+                        bshuf_neon_store_u16(d + m * elem_size, tmp[m]);
+                    }
+                }
+                ee += 2;
+            }
+            if (ee < elem_size) {
+                uint8x16_t b0[8];
+                bshuf_neon_decode_lane_128(
+                        in_b + ee * 8 * nbyte_row, nbyte_row, jj, b0);
+                uint8_t tmp[128];
+                for (size_t k = 0; k < 8; k++) {
+                    vst1q_u8(tmp + k * 16, b0[k]);
+                }
+                uint8_t *d = dst_tile + ee;
+                for (size_t m = 0; m < 128; m++) {
+                    d[m * elem_size] = tmp[m];
+                }
+            }
+        }
+    }
+
+    if (jj < nbyte_row) {
+        bshuf_neon_untrans_tail_8(in_b, out_b, nbyte_row, elem_size, jj);
+    }
+
+    return (int64_t)(size * elem_size);
+}
+
+#endif
+
+
 /* Untranspose bits within elements with user-provided buffer. */
 int64_t bshuf_untrans_bit_elem_NEON_with_buf(const void* in, void* out, const size_t size,
          const size_t elem_size, void* tmp_buf) {
@@ -1185,13 +1540,26 @@ int64_t bshuf_untrans_bit_elem_NEON_with_buf(const void* in, void* out, const si
     int64_t count;
 
     CHECK_MULT_EIGHT(size);
+    if (elem_size != 0 && size > SIZE_MAX / elem_size) return -1;
     if (tmp_buf == NULL) return -1;
 
+#ifdef BSHUF_NEON_LE
+    size_t total_bytes = size * elem_size;
+    if (total_bytes == 0) return 0;
+    if (!bshuf_neon_ptrs_overlap(in, out, total_bytes)) {
+        return bshuf_untrans_bit_elem_NEON_fused(in, out, size, elem_size);
+    }
+    count = bshuf_untrans_bit_elem_NEON_fused(in, tmp_buf, size, elem_size);
+    if (count < 0) return count;
+    memcpy(out, tmp_buf, total_bytes);
+    return count;
+#else
     count = bshuf_trans_byte_bitrow_NEON(in, tmp_buf, size, elem_size);
     if (count < 0) return count;
     count = bshuf_shuffle_bit_eightelem_NEON(tmp_buf, out, size, elem_size);
 
     return count;
+#endif
 }
 
 
@@ -1199,6 +1567,15 @@ int64_t bshuf_untrans_bit_elem_NEON_with_buf(const void* in, void* out, const si
 int64_t bshuf_untrans_bit_elem_NEON(const void* in, void* out, const size_t size,
          const size_t elem_size) {
 
+#ifdef BSHUF_NEON_LE
+    CHECK_MULT_EIGHT(size);
+    if (elem_size != 0 && size > SIZE_MAX / elem_size) return -1;
+    size_t total_bytes = size * elem_size;
+    if (total_bytes == 0) return 0;
+    if (!bshuf_neon_ptrs_overlap(in, out, total_bytes)) {
+        return bshuf_untrans_bit_elem_NEON_fused(in, out, size, elem_size);
+    }
+#endif
     return bshuf_untrans_with_stack_or_heap(&bshuf_untrans_bit_elem_NEON_with_buf,
             in, out, size, elem_size);
 }
