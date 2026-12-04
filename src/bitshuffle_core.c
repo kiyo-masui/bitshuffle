@@ -472,10 +472,10 @@ int64_t bshuf_trans_byte_elem_NEON_32(const void* in, void* out, const size_t si
         c2 = vzip1q_s64(vreinterpretq_s64_s8(b1), vreinterpretq_s64_s8(d1));
         d2 = vzip2q_s64(vreinterpretq_s64_s8(b1), vreinterpretq_s64_s8(d1));
 
-        vst1q_s64((int64_t *) (out_b + 0*size + ii), a2);
-        vst1q_s64((int64_t *) (out_b + 1*size + ii), b2);
-        vst1q_s64((int64_t *) (out_b + 2*size + ii), c2);
-        vst1q_s64((int64_t *) (out_b + 3*size + ii), d2);
+        vst1q_s8((int8_t *) (out_b + 0*size + ii), vreinterpretq_s8_s64(a2));
+        vst1q_s8((int8_t *) (out_b + 1*size + ii), vreinterpretq_s8_s64(b2));
+        vst1q_s8((int8_t *) (out_b + 2*size + ii), vreinterpretq_s8_s64(c2));
+        vst1q_s8((int8_t *) (out_b + 3*size + ii), vreinterpretq_s8_s64(d2));
     }
 
     return bshuf_trans_byte_elem_remainder(in, out, size, 4,
@@ -660,13 +660,14 @@ int64_t bshuf_trans_bit_byte_NEON(const void* in, void* out, const size_t size,
         uint8x16_t x6 = vceqq_u8(a6, vandq_u8(x, a6));
         uint8x16_t x7 = vceqq_u8(a7, vandq_u8(x, a7));
 
-        uint64_t out[2];
-        out[0] = neonmovemask_bulk(x0, x1, x2, x3);
-        out[1] = neonmovemask_bulk(x4, x5, x6, x7);
+        uint64_t out_lanes[2];
+        out_lanes[0] = neonmovemask_bulk(x0, x1, x2, x3);
+        out_lanes[1] = neonmovemask_bulk(x4, x5, x6, x7);
         int kk;
         for (kk = 0; kk < 8; kk++) {
-            alias_uint16_t *out_ui16 = (uint16_t*) &out_b[((7 - kk) * nbyte + ii) / 8];
-            *out_ui16 = ((alias_uint16_t*)out)[kk];
+            memcpy(&out_b[((7 - kk) * nbyte + ii) / 8],
+                   (const char *)out_lanes + (size_t)kk * sizeof(uint16_t),
+                   sizeof(uint16_t));
         }
     }
     count = bshuf_trans_bit_byte_remainder(in, out, size, elem_size,
@@ -714,7 +715,6 @@ int64_t bshuf_trans_byte_bitrow_NEON(const void* in, void* out, const size_t siz
 
     int8x16_t a0, b0, c0, d0, e0, f0, g0, h0;
     int8x16_t a1, b1, c1, d1, e1, f1, g1, h1;
-    int64x1_t *as, *bs, *cs, *ds, *es, *fs, *gs, *hs;
 
     for (ii = 0; ii + 7 < nrows; ii += 8) {
         for (jj = 0; jj + 15 < nbyte_row; jj += 16) {
@@ -754,31 +754,22 @@ int64_t bshuf_trans_byte_bitrow_NEON(const void* in, void* out, const size_t siz
             g1 = (int8x16_t) vzip1q_s32 (vreinterpretq_s32_s8 (g0), vreinterpretq_s32_s8 (h0));
             h1 = (int8x16_t) vzip2q_s32 (vreinterpretq_s32_s8 (g0), vreinterpretq_s32_s8 (h0));
 
-            as = (int64x1_t *) &a1;
-            bs = (int64x1_t *) &b1;
-            cs = (int64x1_t *) &c1;
-            ds = (int64x1_t *) &d1;
-            es = (int64x1_t *) &e1;
-            fs = (int64x1_t *) &f1;
-            gs = (int64x1_t *) &g1;
-            hs = (int64x1_t *) &h1;
-
-            vst1_s64((int64_t *)(out_b + (jj + 0) * nrows + ii), *as);
-            vst1_s64((int64_t *)(out_b + (jj + 1) * nrows + ii), *(as + 1));
-            vst1_s64((int64_t *)(out_b + (jj + 2) * nrows + ii), *bs);
-            vst1_s64((int64_t *)(out_b + (jj + 3) * nrows + ii), *(bs + 1));
-            vst1_s64((int64_t *)(out_b + (jj + 4) * nrows + ii), *cs);
-            vst1_s64((int64_t *)(out_b + (jj + 5) * nrows + ii), *(cs + 1));
-            vst1_s64((int64_t *)(out_b + (jj + 6) * nrows + ii), *ds);
-            vst1_s64((int64_t *)(out_b + (jj + 7) * nrows + ii), *(ds + 1));
-            vst1_s64((int64_t *)(out_b + (jj + 8) * nrows + ii), *es);
-            vst1_s64((int64_t *)(out_b + (jj + 9) * nrows + ii), *(es + 1));
-            vst1_s64((int64_t *)(out_b + (jj + 10) * nrows + ii), *fs);
-            vst1_s64((int64_t *)(out_b + (jj + 11) * nrows + ii), *(fs + 1));
-            vst1_s64((int64_t *)(out_b + (jj + 12) * nrows + ii), *gs);
-            vst1_s64((int64_t *)(out_b + (jj + 13) * nrows + ii), *(gs + 1));
-            vst1_s64((int64_t *)(out_b + (jj + 14) * nrows + ii), *hs);
-            vst1_s64((int64_t *)(out_b + (jj + 15) * nrows + ii), *(hs + 1));
+            vst1_s8((int8_t *)(out_b + (jj + 0) * nrows + ii), vget_low_s8(a1));
+            vst1_s8((int8_t *)(out_b + (jj + 1) * nrows + ii), vget_high_s8(a1));
+            vst1_s8((int8_t *)(out_b + (jj + 2) * nrows + ii), vget_low_s8(b1));
+            vst1_s8((int8_t *)(out_b + (jj + 3) * nrows + ii), vget_high_s8(b1));
+            vst1_s8((int8_t *)(out_b + (jj + 4) * nrows + ii), vget_low_s8(c1));
+            vst1_s8((int8_t *)(out_b + (jj + 5) * nrows + ii), vget_high_s8(c1));
+            vst1_s8((int8_t *)(out_b + (jj + 6) * nrows + ii), vget_low_s8(d1));
+            vst1_s8((int8_t *)(out_b + (jj + 7) * nrows + ii), vget_high_s8(d1));
+            vst1_s8((int8_t *)(out_b + (jj + 8) * nrows + ii), vget_low_s8(e1));
+            vst1_s8((int8_t *)(out_b + (jj + 9) * nrows + ii), vget_high_s8(e1));
+            vst1_s8((int8_t *)(out_b + (jj + 10) * nrows + ii), vget_low_s8(f1));
+            vst1_s8((int8_t *)(out_b + (jj + 11) * nrows + ii), vget_high_s8(f1));
+            vst1_s8((int8_t *)(out_b + (jj + 12) * nrows + ii), vget_low_s8(g1));
+            vst1_s8((int8_t *)(out_b + (jj + 13) * nrows + ii), vget_high_s8(g1));
+            vst1_s8((int8_t *)(out_b + (jj + 14) * nrows + ii), vget_low_s8(h1));
+            vst1_s8((int8_t *)(out_b + (jj + 15) * nrows + ii), vget_high_s8(h1));
         }
         for (jj = nbyte_row - nbyte_row % 16; jj < nbyte_row; jj ++) {
             out_b[jj * nrows + ii + 0] = in_b[(ii + 0)*nbyte_row + jj];
@@ -804,7 +795,7 @@ int64_t bshuf_shuffle_bit_eightelem_NEON(const void* in, void* out, const size_t
     // With a bit of care, this could be written such that such that it is
     // in_buf = out_buf safe.
     const char* in_b = (const char*) in;
-    alias_uint16_t* out_ui16 = (alias_uint16_t*) out;
+    char* out_b = (char*) out;
 
     size_t ii, jj, kk;
     size_t nbyte = elem_size * size;
@@ -833,13 +824,15 @@ int64_t bshuf_shuffle_bit_eightelem_NEON(const void* in, void* out, const size_t
                 uint8x16_t x6 = vceqq_u8(a6, vandq_u8(x, a6));
                 uint8x16_t x7 = vceqq_u8(a7, vandq_u8(x, a7));
 
-                uint64_t out[2];
-                out[0] = neonmovemask_bulk(x0, x1, x2, x3);
-                out[1] = neonmovemask_bulk(x4, x5, x6, x7);
+                uint64_t out_lanes[2];
+                out_lanes[0] = neonmovemask_bulk(x0, x1, x2, x3);
+                out_lanes[1] = neonmovemask_bulk(x4, x5, x6, x7);
 
                 for (kk = 0; kk < 8; kk++) {
                     size_t ind = (ii + jj / 8 + (7 - kk) * elem_size);
-                    out_ui16[ind / 2] = ((alias_uint16_t *)out)[kk];
+                    memcpy(&out_b[ind],
+                           (const char *)out_lanes + kk * sizeof(uint16_t),
+                           sizeof(uint16_t));
                 }
             }
         }
