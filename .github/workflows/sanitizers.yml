@@ -110,7 +110,9 @@ jobs:
       - name: Big-endian AArch64 compile check (-D__AARCH64EB__)
         run: |
           set -euo pipefail
-          ${{ matrix.cc }} -c -O1 -g -std=c99 -fstrict-aliasing -D__AARCH64EB__ -Isrc src/bitshuffle_core.c -o bitshuffle_core_eb.o
+          mkdir -p be_inc/gnu
+          touch be_inc/gnu/stubs-lp64_be.h
+          ${{ matrix.cc }} -c -O1 -g -std=c99 -fstrict-aliasing -D__AARCH64EB__ -Ibe_inc -Isrc src/bitshuffle_core.c -o bitshuffle_core_eb.o
 
   x86-64-sanitizers:
     name: x86_64 (ubuntu-latest / ${{ matrix.cc }} / ${{ matrix.isa }})
