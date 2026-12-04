@@ -821,8 +821,7 @@ class TestNeonDifferential(unittest.TestCase):
                 )
 
 
-@unittest.skipUnless(ext.using_NEON(), "NEON not available")
-class TestNeonGoldenWireFormat(unittest.TestCase):
+class TestGoldenWireFormat(unittest.TestCase):
     GOLDEN = {
         1: (
             "5e2712e9c444837db0d7f0541233a155baa2d3eefa4de5a609edf4f5f2aa19cd",
@@ -864,6 +863,7 @@ class TestNeonGoldenWireFormat(unittest.TestCase):
 
     def test_golden_digests(self):
         import hashlib
+        import sys
         import bitshuffle
 
         self.assertEqual(len(self.GOLDEN), 9)
@@ -882,17 +882,22 @@ class TestNeonGoldenWireFormat(unittest.TestCase):
         for elem_size, (exp_shuf, exp_lz4) in self.GOLDEN.items():
             arr = buf.view(dtype_map[elem_size])
             got_shuf = hashlib.sha256(bitshuffle.bitshuffle(arr).tobytes()).hexdigest()
-            got_lz4 = hashlib.sha256(bitshuffle.compress_lz4(arr).tobytes()).hexdigest()
             self.assertEqual(
                 got_shuf,
                 exp_shuf,
                 msg=f"bitshuffle digest mismatch for elem_size={elem_size}",
             )
-            self.assertEqual(
-                got_lz4,
-                exp_lz4,
-                msg=f"compress_lz4 digest mismatch for elem_size={elem_size}",
-            )
+            # Vendored lz4/lz4.c hashes native-endian 32-bit words without
+            # LZ4_STATIC_LINKING_ONLY_ENDIANNESS_INDEPENDENT_OUTPUT.
+            if sys.byteorder == "little":
+                got_lz4 = hashlib.sha256(
+                    bitshuffle.compress_lz4(arr).tobytes()
+                ).hexdigest()
+                self.assertEqual(
+                    got_lz4,
+                    exp_lz4,
+                    msg=f"compress_lz4 digest mismatch for elem_size={elem_size}",
+                )
 
 
 if __name__ == "__main__":
