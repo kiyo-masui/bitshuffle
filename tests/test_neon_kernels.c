@@ -37,10 +37,15 @@ static const kernel_pair KERNELS[] = {
     {"trans_bit_byte", bshuf_trans_bit_byte_scal, bshuf_trans_bit_byte_NEON},
     {"shuffle_bit_eightelem", bshuf_shuffle_bit_eightelem_scal,
      bshuf_shuffle_bit_eightelem_NEON},
-#ifndef BSHUF_UBSAN
-    {"trans_bit_elem", bshuf_trans_bit_elem_scal, bshuf_trans_bit_elem_NEON},
     {"untrans_bit_elem", bshuf_untrans_bit_elem_scal,
      bshuf_untrans_bit_elem_NEON},
+/* Excluded under BSHUF_UBSAN: pre-existing misaligned typed stores/loads in
+ * untouched byte-transpose helpers called by trans_bit_elem_NEON:
+ * TRANS_ELEM_TYPE in bshuf_trans_byte_elem_NEON (int32_t/int64_t) and
+ * vst1q_s64((int64_t *)...) in bshuf_trans_byte_elem_NEON_32 (traps under
+ * GNU GCC UBSan). Remove once those pre-existing kernels are alignment-safe. */
+#ifndef BSHUF_UBSAN
+    {"trans_bit_elem", bshuf_trans_bit_elem_scal, bshuf_trans_bit_elem_NEON},
 #endif
 };
 
