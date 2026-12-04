@@ -36,6 +36,13 @@
 #define BSHUF_TARGET_BLOCK_SIZE_B 8192
 #endif
 
+/* Little-endian AArch64 NEON fast-path guard shared by core and block wrappers. */
+#if (defined(__ARM_NEON__) || defined(__ARM_NEON)) && defined(__aarch64__) && \
+    !defined(__AARCH64EB__) && \
+    (!defined(__BYTE_ORDER__) || (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__))
+#define BSHUF_NEON_LE_AARCH64 1
+#endif
+
 
 // Macros.
 #define CHECK_ERR_FREE(count, buf) \

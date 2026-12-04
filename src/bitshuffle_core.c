@@ -729,7 +729,7 @@ uint64_t neonmovemask_bulk(uint8x16_t p0, uint8x16_t p1, uint8x16_t p2, uint8x16
   return vgetq_lane_u64(vreinterpretq_u64_u8(sum0), 0);
 }
 
-#if !defined(__AARCH64EB__) && (!defined(__BYTE_ORDER__) || (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__))
+#ifdef BSHUF_NEON_LE_AARCH64
 #define BSHUF_NEON_LE 1
 #endif
 
