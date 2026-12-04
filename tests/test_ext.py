@@ -715,5 +715,39 @@ def trans_bit_elem(arr):
     return arr_bt.view(dtype)
 
 
+class TestMisalignedBuffers(unittest.TestCase):
+    def test_misaligned_roundtrip(self):
+        rng = np.random.default_rng(42)
+        dtypes = [
+            np.dtype("u1"),
+            np.dtype("u2"),
+            np.dtype("V3"),
+            np.dtype("u4"),
+            np.dtype("V6"),
+            np.dtype("u8"),
+            np.dtype("V12"),
+            np.dtype("c16"),
+            np.dtype("V24"),
+        ]
+        sizes = [0, 1, 7, 8, 16, 24, 32, 135, 256]
+        for dt in dtypes:
+            itemsize = dt.itemsize
+            for n in sizes:
+                nbytes = n * itemsize
+                for offset in (0, 1, 2, 3, 5, 7, 8, 15):
+                    raw = rng.integers(0, 256, size=nbytes + 32, dtype=np.uint8)
+                    arr = raw[offset : offset + nbytes].view(dt)
+                    shuf = ext.bitshuffle(arr)
+                    unshuf = ext.bitunshuffle(shuf)
+                    np.testing.assert_array_equal(
+                        arr.view(np.uint8), unshuf.view(np.uint8)
+                    )
+                    comp = ext.compress_lz4(arr)
+                    decomp = ext.decompress_lz4(comp, arr.shape, dt)
+                    np.testing.assert_array_equal(
+                        arr.view(np.uint8), decomp.view(np.uint8)
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
