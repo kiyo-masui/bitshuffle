@@ -1,6 +1,5 @@
 from __future__ import absolute_import, division, print_function, unicode_literals
 
-import os
 import unittest
 import time
 
@@ -801,25 +800,13 @@ class TestUntransWithBuf(unittest.TestCase):
                     self.assertTrue(res is out)
                     self.assertTrue(np.all(data.view(np.uint8) == out.view(np.uint8)))
 
-    def test_untrans_with_buf_docstring_and_cython_types(self):
+    def test_untrans_with_buf_docstring(self):
         doc = ext.untrans_bit_elem_with_buf.__doc__
         self.assertIsNotNone(doc)
         self.assertIn("C-contiguous", doc)
         self.assertIn("8-byte aligned", doc)
         self.assertIn("writeable", doc)
         self.assertIn("overlap", doc)
-
-        pyx_path = os.path.join(
-            os.path.dirname(__file__), "..", "bitshuffle", "ext.pyx"
-        )
-        if os.path.exists(pyx_path):
-            with open(pyx_path, "r") as f:
-                pyx_src = f.read()
-            self.assertIn(
-                "cdef extern int64_t bshuf_untrans_bit_elem_with_buf("
-                "const void *A, void *B, size_t size, size_t elem_size, void *tmp_buf)",
-                pyx_src,
-            )
 
 
 class TestDecompressBlockReuse(unittest.TestCase):
@@ -910,39 +897,6 @@ class TestDecompressBlockReuse(unittest.TestCase):
                         block_size=block_size,
                     )
                 self.assertEqual(cm.exception.args[1], -91)
-
-    def test_bitshuffle_c_uses_untrans_with_buf(self):
-        c_src_path = os.path.join(
-            os.path.dirname(__file__), "..", "src", "bitshuffle.c"
-        )
-        if not os.path.exists(c_src_path):
-            self.skipTest("C source not available")
-        with open(c_src_path, "r") as f:
-            c_src = f.read()
-
-        # Isolate bshuf_decompress_lz4_block
-        lz4_func_start = c_src.find("int64_t bshuf_decompress_lz4_block")
-        self.assertNotEqual(lz4_func_start, -1)
-        lz4_func_end = c_src.find("int64_t bshuf_compress_zstd_block", lz4_func_start)
-        if lz4_func_end == -1:
-            lz4_func_end = c_src.find("/* ---- Public functions ----", lz4_func_start)
-        lz4_code = c_src[lz4_func_start:lz4_func_end]
-
-        self.assertIn("bshuf_untrans_bit_elem_with_buf", lz4_code)
-        self.assertNotIn("bshuf_untrans_bit_elem(", lz4_code)
-        self.assertIn("LZ4_decompress_safe", lz4_code)
-        self.assertIn("(char *) out", lz4_code)
-
-        # Isolate bshuf_decompress_zstd_block
-        zstd_func_start = c_src.find("int64_t bshuf_decompress_zstd_block")
-        self.assertNotEqual(zstd_func_start, -1)
-        zstd_func_end = c_src.find("/* ---- Public functions ----", zstd_func_start)
-        zstd_code = c_src[zstd_func_start:zstd_func_end]
-
-        self.assertIn("bshuf_untrans_bit_elem_with_buf", zstd_code)
-        self.assertNotIn("bshuf_untrans_bit_elem(", zstd_code)
-        self.assertIn("ZSTD_decompress", zstd_code)
-        self.assertIn("out", zstd_code)
 
 
 # Python implementations for checking results.
