@@ -382,14 +382,18 @@ int64_t bshuf_untrans_bit_elem_scal_with_buf(const void* in, void* out, const si
 }
 
 
-/* Untranspose bits within elements. */
-int64_t bshuf_untrans_bit_elem_scal(const void* in, void* out, const size_t size,
-         const size_t elem_size) {
+typedef int64_t (*bshuf_untrans_with_buf_fn)(const void *, void *,
+        const size_t, const size_t, void *);
+
+/* Run an untranspose *_with_buf helper with an 8 KB stack buffer fast path,
+ * falling back to a single heap allocation for larger blocks. */
+static int64_t bshuf_untrans_with_stack_or_heap(bshuf_untrans_with_buf_fn fn,
+        const void *in, void *out, const size_t size, const size_t elem_size) {
 
     int64_t count;
     size_t total_bytes;
     uint64_t stack_buf[BSHUF_TARGET_BLOCK_SIZE_B / sizeof(uint64_t)];
-    void* tmp_buf;
+    void *tmp_buf;
     int is_heap = 0;
 
     CHECK_MULT_EIGHT(size);
@@ -403,13 +407,22 @@ int64_t bshuf_untrans_bit_elem_scal(const void* in, void* out, const size_t size
         is_heap = 1;
     }
 
-    count = bshuf_untrans_bit_elem_scal_with_buf(in, out, size, elem_size, tmp_buf);
+    count = fn(in, out, size, elem_size, tmp_buf);
 
     if (is_heap) {
         free(tmp_buf);
     }
 
     return count;
+}
+
+
+/* Untranspose bits within elements. */
+int64_t bshuf_untrans_bit_elem_scal(const void* in, void* out, const size_t size,
+         const size_t elem_size) {
+
+    return bshuf_untrans_with_stack_or_heap(&bshuf_untrans_bit_elem_scal_with_buf,
+            in, out, size, elem_size);
 }
 
 
@@ -893,30 +906,8 @@ int64_t bshuf_untrans_bit_elem_NEON_with_buf(const void* in, void* out, const si
 int64_t bshuf_untrans_bit_elem_NEON(const void* in, void* out, const size_t size,
          const size_t elem_size) {
 
-    int64_t count;
-    size_t total_bytes;
-    uint64_t stack_buf[BSHUF_TARGET_BLOCK_SIZE_B / sizeof(uint64_t)];
-    void* tmp_buf;
-    int is_heap = 0;
-
-    CHECK_MULT_EIGHT(size);
-
-    total_bytes = size * elem_size;
-    if (total_bytes <= BSHUF_TARGET_BLOCK_SIZE_B) {
-        tmp_buf = stack_buf;
-    } else {
-        tmp_buf = malloc(total_bytes);
-        if (tmp_buf == NULL) return -1;
-        is_heap = 1;
-    }
-
-    count = bshuf_untrans_bit_elem_NEON_with_buf(in, out, size, elem_size, tmp_buf);
-
-    if (is_heap) {
-        free(tmp_buf);
-    }
-
-    return count;
+    return bshuf_untrans_with_stack_or_heap(&bshuf_untrans_bit_elem_NEON_with_buf,
+            in, out, size, elem_size);
 }
 
 #else // #ifdef USEARMNEON
@@ -1417,30 +1408,8 @@ int64_t bshuf_untrans_bit_elem_SSE_with_buf(const void* in, void* out, const siz
 int64_t bshuf_untrans_bit_elem_SSE(const void* in, void* out, const size_t size,
          const size_t elem_size) {
 
-    int64_t count;
-    size_t total_bytes;
-    uint64_t stack_buf[BSHUF_TARGET_BLOCK_SIZE_B / sizeof(uint64_t)];
-    void* tmp_buf;
-    int is_heap = 0;
-
-    CHECK_MULT_EIGHT(size);
-
-    total_bytes = size * elem_size;
-    if (total_bytes <= BSHUF_TARGET_BLOCK_SIZE_B) {
-        tmp_buf = stack_buf;
-    } else {
-        tmp_buf = malloc(total_bytes);
-        if (tmp_buf == NULL) return -1;
-        is_heap = 1;
-    }
-
-    count = bshuf_untrans_bit_elem_SSE_with_buf(in, out, size, elem_size, tmp_buf);
-
-    if (is_heap) {
-        free(tmp_buf);
-    }
-
-    return count;
+    return bshuf_untrans_with_stack_or_heap(&bshuf_untrans_bit_elem_SSE_with_buf,
+            in, out, size, elem_size);
 }
 
 #else // #ifdef USESSE2
@@ -1729,30 +1698,8 @@ int64_t bshuf_untrans_bit_elem_AVX_with_buf(const void* in, void* out, const siz
 int64_t bshuf_untrans_bit_elem_AVX(const void* in, void* out, const size_t size,
          const size_t elem_size) {
 
-    int64_t count;
-    size_t total_bytes;
-    uint64_t stack_buf[BSHUF_TARGET_BLOCK_SIZE_B / sizeof(uint64_t)];
-    void* tmp_buf;
-    int is_heap = 0;
-
-    CHECK_MULT_EIGHT(size);
-
-    total_bytes = size * elem_size;
-    if (total_bytes <= BSHUF_TARGET_BLOCK_SIZE_B) {
-        tmp_buf = stack_buf;
-    } else {
-        tmp_buf = malloc(total_bytes);
-        if (tmp_buf == NULL) return -1;
-        is_heap = 1;
-    }
-
-    count = bshuf_untrans_bit_elem_AVX_with_buf(in, out, size, elem_size, tmp_buf);
-
-    if (is_heap) {
-        free(tmp_buf);
-    }
-
-    return count;
+    return bshuf_untrans_with_stack_or_heap(&bshuf_untrans_bit_elem_AVX_with_buf,
+            in, out, size, elem_size);
 }
 
 
@@ -1932,30 +1879,8 @@ int64_t bshuf_untrans_bit_elem_AVX512_with_buf(const void* in, void* out, const 
 int64_t bshuf_untrans_bit_elem_AVX512(const void* in, void* out, const size_t size,
          const size_t elem_size) {
 
-    int64_t count;
-    size_t total_bytes;
-    uint64_t stack_buf[BSHUF_TARGET_BLOCK_SIZE_B / sizeof(uint64_t)];
-    void* tmp_buf;
-    int is_heap = 0;
-
-    CHECK_MULT_EIGHT(size);
-
-    total_bytes = size * elem_size;
-    if (total_bytes <= BSHUF_TARGET_BLOCK_SIZE_B) {
-        tmp_buf = stack_buf;
-    } else {
-        tmp_buf = malloc(total_bytes);
-        if (tmp_buf == NULL) return -1;
-        is_heap = 1;
-    }
-
-    count = bshuf_untrans_bit_elem_AVX512_with_buf(in, out, size, elem_size, tmp_buf);
-
-    if (is_heap) {
-        free(tmp_buf);
-    }
-
-    return count;
+    return bshuf_untrans_with_stack_or_heap(&bshuf_untrans_bit_elem_AVX512_with_buf,
+            in, out, size, elem_size);
 }
 
 #else // #ifdef USEAVX512
@@ -2037,30 +1962,8 @@ int64_t bshuf_untrans_bit_elem_with_buf(const void* in, void* out, const size_t 
 int64_t bshuf_untrans_bit_elem(const void* in, void* out, const size_t size,
         const size_t elem_size) {
 
-    int64_t count;
-    size_t total_bytes;
-    uint64_t stack_buf[BSHUF_TARGET_BLOCK_SIZE_B / sizeof(uint64_t)];
-    void* tmp_buf;
-    int is_heap = 0;
-
-    CHECK_MULT_EIGHT(size);
-
-    total_bytes = size * elem_size;
-    if (total_bytes <= BSHUF_TARGET_BLOCK_SIZE_B) {
-        tmp_buf = stack_buf;
-    } else {
-        tmp_buf = malloc(total_bytes);
-        if (tmp_buf == NULL) return -1;
-        is_heap = 1;
-    }
-
-    count = bshuf_untrans_bit_elem_with_buf(in, out, size, elem_size, tmp_buf);
-
-    if (is_heap) {
-        free(tmp_buf);
-    }
-
-    return count;
+    return bshuf_untrans_with_stack_or_heap(&bshuf_untrans_bit_elem_with_buf,
+            in, out, size, elem_size);
 }
 
 

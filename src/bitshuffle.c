@@ -84,13 +84,10 @@ int64_t bshuf_decompress_lz4_block(ioc_chain *C_ptr,
         const size_t size, const size_t elem_size, const int option) {
 
     int64_t nbytes, count;
-    void *out, *tmp_buf;
+    void *out;
     const void *in;
     size_t this_iter;
     int32_t nbytes_from_header;
-    size_t nbytes_uncomp;
-    uint64_t stack_buf[BSHUF_TARGET_BLOCK_SIZE_B / sizeof(uint64_t)];
-    int need_free = 0;
 
     in = ioc_get_in(C_ptr, &this_iter);
     nbytes_from_header = (int32_t)bshuf_read_uint32_BE(in);
@@ -110,19 +107,7 @@ int64_t bshuf_decompress_lz4_block(ioc_chain *C_ptr,
     if (nbytes < 0) return nbytes - 1000;
     if (nbytes != (int64_t)(size * elem_size)) return -91;
 
-    nbytes_uncomp = size * elem_size;
-    if (nbytes_uncomp <= BSHUF_TARGET_BLOCK_SIZE_B) {
-        tmp_buf = stack_buf;
-    } else {
-        tmp_buf = malloc(nbytes_uncomp);
-        if (tmp_buf == NULL) return -1;
-        need_free = 1;
-    }
-
-    count = bshuf_untrans_bit_elem_with_buf(out, out, size, elem_size, tmp_buf);
-    if (need_free) {
-        free(tmp_buf);
-    }
+    count = bshuf_untrans_bit_elem(out, out, size, elem_size);
     if (count < 0) return count;
 
     return (int64_t)nbytes_from_header + 4;
@@ -180,13 +165,10 @@ int64_t bshuf_decompress_zstd_block(ioc_chain *C_ptr,
         const size_t size, const size_t elem_size, const int option) {
 
     int64_t nbytes, count;
-    void *out, *tmp_buf;
+    void *out;
     const void *in;
     size_t this_iter;
     int32_t nbytes_from_header;
-    size_t nbytes_uncomp;
-    uint64_t stack_buf[BSHUF_TARGET_BLOCK_SIZE_B / sizeof(uint64_t)];
-    int need_free = 0;
 
     in = ioc_get_in(C_ptr, &this_iter);
     nbytes_from_header = (int32_t)bshuf_read_uint32_BE(in);
@@ -208,19 +190,7 @@ int64_t bshuf_decompress_zstd_block(ioc_chain *C_ptr,
     nbytes = (int64_t)zstd_ret;
     if (nbytes != (int64_t)(size * elem_size)) return -91;
 
-    nbytes_uncomp = size * elem_size;
-    if (nbytes_uncomp <= BSHUF_TARGET_BLOCK_SIZE_B) {
-        tmp_buf = stack_buf;
-    } else {
-        tmp_buf = malloc(nbytes_uncomp);
-        if (tmp_buf == NULL) return -1;
-        need_free = 1;
-    }
-
-    count = bshuf_untrans_bit_elem_with_buf(out, out, size, elem_size, tmp_buf);
-    if (need_free) {
-        free(tmp_buf);
-    }
+    count = bshuf_untrans_bit_elem(out, out, size, elem_size);
     if (count < 0) return count;
 
     return (int64_t)nbytes_from_header + 4;

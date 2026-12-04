@@ -62,6 +62,8 @@ uint32_t bshuf_read_uint32_BE(const void* buf);
 /* Write a 32 bit unsigned integer to a buffer in big endian order. */
 void bshuf_write_uint32_BE(void* buf, uint32_t num);
 
+/* Untranspose bits within elements. in may equal out (in-place).
+ * No alignment requirement. */
 int64_t bshuf_untrans_bit_elem(const void* in, void* out, const size_t size,
         const size_t elem_size);
 
