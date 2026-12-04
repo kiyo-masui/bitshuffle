@@ -178,6 +178,74 @@ static void test_basis_vectors(run_stats *st) {
     }
 }
 
+static void test_untrans_overlap(run_stats *st) {
+    static const size_t SIZES[] = {0, 8, 16, 120, 128, 136, 256, 264};
+    size_t nsizes = sizeof(SIZES) / sizeof(SIZES[0]);
+
+    for (size_t es = 1; es <= 33; es++) {
+        size_t heap_size = ((8192 / es) & ~(size_t)7) + 136;
+        for (size_t si = 0; si <= nsizes; si++) {
+            size_t size = (si < nsizes) ? SIZES[si] : heap_size;
+            size_t nb = es * size;
+            size_t cap = nb > 0 ? nb : 1;
+
+            /* Exact-sized heap buffers for in-place (in == out) and reference */
+            uint8_t *orig = malloc(cap);
+            uint8_t *ref = malloc(cap);
+            uint8_t *inplace = malloc(cap);
+            if (!orig || !ref || !inplace) {
+                fprintf(stderr, "allocation failed in overlap test\n");
+                exit(2);
+            }
+            for (size_t i = 0; i < nb; i++) {
+                orig[i] = (uint8_t)(rand() & 0xFF);
+            }
+
+            int64_t rc_ref = bshuf_untrans_bit_elem_scal(orig, ref, size, es);
+            memcpy(inplace, orig, nb);
+            int64_t rc_inpl = bshuf_untrans_bit_elem_NEON(inplace, inplace, size, es);
+            st->cases++;
+            if (rc_ref != (int64_t)nb || rc_inpl != (int64_t)nb ||
+                (nb > 0 && memcmp(ref, inplace, nb) != 0)) {
+                record_failure(st, "inplace", "untrans_bit_elem", es, size, 0, 0,
+                               "in-place mismatch");
+            }
+
+            /* Partial overlap in both directions (shift = 1..7 bytes) */
+            if (nb > 8) {
+                for (size_t shift = 1; shift <= 7; shift++) {
+                    uint8_t *buf = malloc(nb + shift);
+                    if (!buf) {
+                        fprintf(stderr, "allocation failed in partial overlap test\n");
+                        exit(2);
+                    }
+                    /* out > in (overlapping) */
+                    memcpy(buf, orig, nb);
+                    int64_t rc_fwd = bshuf_untrans_bit_elem_NEON(buf, buf + shift, size, es);
+                    st->cases++;
+                    if (rc_fwd != (int64_t)nb || memcmp(ref, buf + shift, nb) != 0) {
+                        record_failure(st, "overlap_fwd", "untrans_bit_elem", es, size,
+                                       0, shift, "forward overlap mismatch");
+                    }
+                    /* out < in (overlapping) */
+                    memcpy(buf + shift, orig, nb);
+                    int64_t rc_bwd = bshuf_untrans_bit_elem_NEON(buf + shift, buf, size, es);
+                    st->cases++;
+                    if (rc_bwd != (int64_t)nb || memcmp(ref, buf, nb) != 0) {
+                        record_failure(st, "overlap_bwd", "untrans_bit_elem", es, size,
+                                       shift, 0, "backward overlap mismatch");
+                    }
+                    free(buf);
+                }
+            }
+
+            free(orig);
+            free(ref);
+            free(inplace);
+        }
+    }
+}
+
 int main(void) {
     if (!bshuf_using_NEON()) {
         fprintf(stderr, "NEON not enabled at compile time\n");
@@ -202,6 +270,7 @@ int main(void) {
     }
 
     test_basis_vectors(&st);
+    test_untrans_overlap(&st);
 
     printf("test_neon_kernels: cases=%ld failures=%ld\n", st.cases,
            st.failures);
