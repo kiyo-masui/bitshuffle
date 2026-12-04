@@ -4,25 +4,7 @@
 #include <string.h>
 
 #include "bitshuffle_core.h"
-
-int64_t bshuf_trans_bit_byte_scal(const void *in, void *out, const size_t size,
-                                  const size_t elem_size);
-int64_t bshuf_trans_bit_byte_NEON(const void *in, void *out, const size_t size,
-                                  const size_t elem_size);
-int64_t bshuf_shuffle_bit_eightelem_scal(const void *in, void *out,
-                                         const size_t size,
-                                         const size_t elem_size);
-int64_t bshuf_shuffle_bit_eightelem_NEON(const void *in, void *out,
-                                         const size_t size,
-                                         const size_t elem_size);
-int64_t bshuf_trans_bit_elem_scal(const void *in, void *out, const size_t size,
-                                  const size_t elem_size);
-int64_t bshuf_trans_bit_elem_NEON(const void *in, void *out, const size_t size,
-                                  const size_t elem_size);
-int64_t bshuf_untrans_bit_elem_scal(const void *in, void *out,
-                                    const size_t size, const size_t elem_size);
-int64_t bshuf_untrans_bit_elem_NEON(const void *in, void *out,
-                                    const size_t size, const size_t elem_size);
+#include "bitshuffle_internals.h"
 
 typedef int64_t (*kernel_fn)(const void *, void *, const size_t,
                              const size_t);
@@ -100,7 +82,7 @@ static void run_case_pair(const kernel_pair *kp, const uint8_t *in_ptr,
                        "return code mismatch");
         return;
     }
-    if (memcmp(out_scal + pre_end, out_neon + pre_end, nb) != 0) {
+    if (nb > 0 && memcmp(out_scal + pre_end, out_neon + pre_end, nb) != 0) {
         record_failure(st, kind, kp->name, es, size, in_off, out_off,
                        "output mismatch");
     }
@@ -128,9 +110,10 @@ static void run_case_all_kernels(const uint8_t *in_ptr, size_t es, size_t size,
 
 static void test_size(size_t es, size_t size, run_stats *st) {
     size_t nb = es * size;
+    size_t raw_cap = nb > 0 ? nb : 1;
     size_t out_cap = GUARD_BYTES + MAX_OFF + nb + GUARD_BYTES;
 
-    uint8_t *raw = malloc(nb);
+    uint8_t *raw = malloc(raw_cap);
     uint8_t *out_scal = malloc(out_cap);
     uint8_t *out_neon = malloc(out_cap);
     if (!raw || !out_scal || !out_neon) {
@@ -143,14 +126,19 @@ static void test_size(size_t es, size_t size, run_stats *st) {
     }
 
     for (size_t in_off = 0; in_off <= MAX_OFF; in_off++) {
-        uint8_t *in_buf = malloc(in_off + nb);
+        size_t in_cap = (in_off + nb) > 0 ? (in_off + nb) : 1;
+        uint8_t *in_buf = malloc(in_cap);
         if (!in_buf) {
             fprintf(stderr, "allocation failed for in_buf es=%zu size=%zu\n",
                     es, size);
             exit(2);
         }
-        memset(in_buf, IN_FILL, in_off);
-        memcpy(in_buf + in_off, raw, nb);
+        if (in_off > 0) {
+            memset(in_buf, IN_FILL, in_off);
+        }
+        if (nb > 0) {
+            memcpy(in_buf + in_off, raw, nb);
+        }
         for (size_t out_off = 0; out_off <= MAX_OFF; out_off++) {
             run_case_all_kernels(in_buf + in_off, es, size, nb, in_off, out_off,
                                  out_scal, out_neon, out_cap, "random", st);
@@ -207,6 +195,7 @@ int main(void) {
     srand(1);
 
     for (size_t es = 1; es <= 33; es++) {
+        test_size(es, 0, &st);
         for (size_t size = 8; size <= 520; size += 8) {
             test_size(es, size, &st);
         }
