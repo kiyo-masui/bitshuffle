@@ -626,6 +626,10 @@ uint64_t neonmovemask_bulk(uint8x16_t p0, uint8x16_t p1, uint8x16_t p2, uint8x16
 }
 
 #if !defined(__AARCH64EB__) && (!defined(__BYTE_ORDER__) || (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__))
+#define BSHUF_NEON_LE 1
+#endif
+
+#ifdef BSHUF_NEON_LE
 
 /* Transpose two 8x8 bit-matrices in parallel across the two 64-bit lanes. */
 static inline uint64x2_t bshuf_neon_trans_bit_8x8(uint64x2_t x) {
@@ -693,7 +697,7 @@ static inline void bshuf_neon_trans_bit_64(const uint8_t *in_b, uint64x2_t r[4])
 /* Transpose bits within bytes. */
 int64_t bshuf_trans_bit_byte_NEON(const void* in, void* out, const size_t size,
          const size_t elem_size) {
-#if !defined(__AARCH64EB__) && (!defined(__BYTE_ORDER__) || (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__))
+#ifdef BSHUF_NEON_LE
     size_t ii;
     const uint8_t* in_b = (const uint8_t*) in;
     uint8_t* out_b = (uint8_t*) out;
@@ -899,7 +903,7 @@ int64_t bshuf_trans_byte_bitrow_NEON(const void* in, void* out, const size_t siz
 /* Shuffle bits within the bytes of eight element blocks. */
 int64_t bshuf_shuffle_bit_eightelem_NEON(const void* in, void* out, const size_t size,
          const size_t elem_size) {
-#if !defined(__AARCH64EB__) && (!defined(__BYTE_ORDER__) || (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__))
+#ifdef BSHUF_NEON_LE
     CHECK_MULT_EIGHT(size);
 
     const uint8_t* in_b = (const uint8_t*) in;
@@ -2273,3 +2277,4 @@ int64_t bshuf_bitunshuffle(const void* in, void* out, const size_t size,
 
 #undef USESSE2
 #undef USEAVX2
+#undef BSHUF_NEON_LE
