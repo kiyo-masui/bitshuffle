@@ -125,7 +125,7 @@ int64_t bshuf_decompress_lz4_block(ioc_chain *C_ptr,
     }
     if (count < 0) return count;
 
-    return nbytes_from_header + 4;
+    return (int64_t)nbytes_from_header + 4;
 }
 
 #ifdef ZSTD_SUPPORT
@@ -223,7 +223,7 @@ int64_t bshuf_decompress_zstd_block(ioc_chain *C_ptr,
     }
     if (count < 0) return count;
 
-    return nbytes_from_header + 4;
+    return (int64_t)nbytes_from_header + 4;
 }
 #endif // ZSTD_SUPPORT
 
