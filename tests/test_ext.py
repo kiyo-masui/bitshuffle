@@ -935,6 +935,42 @@ class TestDecompressBlockReuse(unittest.TestCase):
                     )
                 self.assertEqual(cm.exception.args[1], -91)
 
+    def test_trans_bit_elem_unaligned_multiword_dtypes(self):
+        # Exercises TRANS_ELEM_TYPE with int32_t (12B) and int64_t (16B) on
+        # misaligned input buffers (NEON and SSE paths).
+        for dtype in (np.dtype("S12"), np.dtype("S16"), np.complex128):
+            itemsize = np.dtype(dtype).itemsize
+            for n in (8, 24, 64):
+                nbyte = n * itemsize
+                raw = random.randint(0, 255, nbyte).astype(np.uint8)
+                for offset in range(1, 8):
+                    padded = np.empty(nbyte + offset, dtype=np.uint8)
+                    padded[offset : offset + nbyte] = raw
+                    unaligned = padded[offset : offset + nbyte].view(dtype)
+                    shuff = ext.trans_bit_elem(unaligned)
+                    unshuff = ext.untrans_bit_elem(shuff)
+                    self.assertTrue(np.all(unshuff.view(np.uint8) == raw))
+
+    def test_blocked_error_paths_invalid_block_size_and_multiblock_corrupt(self):
+        data = np.arange(512, dtype=np.int32)
+        with self.assertRaises(RuntimeError) as cm:
+            ext.bitshuffle(data, block_size=7)
+        self.assertEqual(cm.exception.args[1], -81)
+
+        # Multi-block decompression where all blocks have negative header lengths
+        # exercises concurrent error reporting and ioc_destroy cleanup under OpenMP.
+        compressors = [("lz4", ext.compress_lz4, ext.decompress_lz4)]
+        if __zstd__:
+            compressors.append(("zstd", ext.compress_zstd, ext.decompress_zstd))
+
+        for name, comp_fn, decomp_fn in compressors:
+            multi = np.arange(1024, dtype=np.int32)
+            comp = comp_fn(multi, block_size=128)
+            bad = np.full_like(comp, 255)
+            with self.assertRaises(RuntimeError) as cm:
+                decomp_fn(bad, multi.shape, multi.dtype, block_size=128)
+            self.assertEqual(cm.exception.args[1], -91)
+
 
 # Python implementations for checking results.
 
