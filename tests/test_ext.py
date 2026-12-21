@@ -744,9 +744,7 @@ class TestMalformedInput(unittest.TestCase):
         )
 
     def test_lz4_valid_still_round_trips(self):
-        self._check_round_trips(
-            self._compressed(ext.compress_lz4), ext.decompress_lz4
-        )
+        self._check_round_trips(self._compressed(ext.compress_lz4), ext.decompress_lz4)
 
     def test_lz4_oversized_block_size(self):
         self._check_oversized_block(
@@ -754,9 +752,7 @@ class TestMalformedInput(unittest.TestCase):
         )
 
     def test_lz4_truncated_buffer(self):
-        self._check_truncated(
-            self._compressed(ext.compress_lz4), ext.decompress_lz4
-        )
+        self._check_truncated(self._compressed(ext.compress_lz4), ext.decompress_lz4)
 
     @unittest.skipUnless(__zstd__, "ZSTD support not included")
     def test_zstd_valid_still_round_trips(self):
@@ -772,9 +768,7 @@ class TestMalformedInput(unittest.TestCase):
 
     @unittest.skipUnless(__zstd__, "ZSTD support not included")
     def test_zstd_truncated_buffer(self):
-        self._check_truncated(
-            self._compressed(ext.compress_zstd), ext.decompress_zstd
-        )
+        self._check_truncated(self._compressed(ext.compress_zstd), ext.decompress_zstd)
 
 
 def trans_bit_elem(arr):
