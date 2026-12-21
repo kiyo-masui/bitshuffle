@@ -23,6 +23,7 @@ void ioc_init(ioc_chain *C, const void *in_ptr_0, void *out_ptr_0) {
     }
 #endif
     C->next = 0;
+    C->in_end = NULL;
     C->in_pl[0].ptr = in_ptr_0;
     C->out_pl[0].ptr = out_ptr_0;
 }

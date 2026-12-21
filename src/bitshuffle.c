@@ -22,6 +22,10 @@
 #include <string.h>
 
 
+// Error code: a per-block compressed size read from the input would run past
+// the end of the input buffer (malformed or malicious input).
+#define BSHUF_ERR_INPUT_OVERRUN (-92)
+
 // Macros.
 #define CHECK_ERR_FREE_LZ(count, buf)   \
         do {                            \
@@ -79,6 +83,34 @@ int64_t bshuf_compress_lz4_block(ioc_chain *C_ptr,
 }
 
 
+/* Validate a per-block compressed size read from the input against the known
+ * remaining input length. Returns 0 if the block header and its payload fit
+ * within [in, C_ptr->in_end), or BSHUF_ERR_INPUT_OVERRUN otherwise. When
+ * C_ptr->in_end is NULL (bounds checking disabled) always returns 0. On error
+ * *nbytes_from_header is clamped to 0 so the caller's pointer arithmetic stays
+ * in bounds. */
+static int64_t bshuf_check_block_in_bounds(ioc_chain *C_ptr, const void *in,
+        int32_t *nbytes_from_header) {
+    size_t in_remaining;
+
+    if (C_ptr->in_end == NULL) {
+        return 0;
+    }
+    if ((const char*) in > (const char*) C_ptr->in_end) {
+        *nbytes_from_header = 0;
+        return BSHUF_ERR_INPUT_OVERRUN;
+    }
+    in_remaining = (size_t) ((const char*) C_ptr->in_end - (const char*) in);
+    // Need the 4 byte header plus *nbytes_from_header bytes of payload.
+    if (in_remaining < 4 || *nbytes_from_header < 0
+            || (size_t) *nbytes_from_header + 4 > in_remaining) {
+        *nbytes_from_header = 0;
+        return BSHUF_ERR_INPUT_OVERRUN;
+    }
+    return 0;
+}
+
+
 /* Decompress and bitunshuffle a single block. */
 int64_t bshuf_decompress_lz4_block(ioc_chain *C_ptr,
         const size_t size, const size_t elem_size, const int option) {
@@ -88,15 +120,29 @@ int64_t bshuf_decompress_lz4_block(ioc_chain *C_ptr,
     const void *in;
     size_t this_iter;
     int32_t nbytes_from_header;
+    int64_t err;
+    char *next_in;
 
     in = ioc_get_in(C_ptr, &this_iter);
-    nbytes_from_header = bshuf_read_uint32_BE(in);
-    ioc_set_next_in(C_ptr, &this_iter,
-            (void*) ((char*) in + nbytes_from_header + 4));
+    // Only read the header when at least 4 bytes remain; the check below rejects
+    // a short tail before the read is trusted.
+    if (C_ptr->in_end == NULL
+            || (const char*) in + 4 <= (const char*) C_ptr->in_end) {
+        nbytes_from_header = bshuf_read_uint32_BE(in);
+    } else {
+        nbytes_from_header = 0;
+    }
+    err = bshuf_check_block_in_bounds(C_ptr, in, &nbytes_from_header);
+
+    next_in = (char*) in + nbytes_from_header + 4;
+    if (err < 0) next_in = (char*) C_ptr->in_end;
+    ioc_set_next_in(C_ptr, &this_iter, (void*) next_in);
 
     out = ioc_get_out(C_ptr, &this_iter);
     ioc_set_next_out(C_ptr, &this_iter,
             (void *) ((char *) out + size * elem_size));
+
+    if (err < 0) return err;
 
     tmp_buf = malloc(size * elem_size);
     if (tmp_buf == NULL) return -1;
@@ -174,15 +220,27 @@ int64_t bshuf_decompress_zstd_block(ioc_chain *C_ptr,
     const void *in;
     size_t this_iter;
     int32_t nbytes_from_header;
+    int64_t err;
+    char *next_in;
 
     in = ioc_get_in(C_ptr, &this_iter);
-    nbytes_from_header = bshuf_read_uint32_BE(in);
-    ioc_set_next_in(C_ptr, &this_iter,
-            (void*) ((char*) in + nbytes_from_header + 4));
+    if (C_ptr->in_end == NULL
+            || (const char*) in + 4 <= (const char*) C_ptr->in_end) {
+        nbytes_from_header = bshuf_read_uint32_BE(in);
+    } else {
+        nbytes_from_header = 0;
+    }
+    err = bshuf_check_block_in_bounds(C_ptr, in, &nbytes_from_header);
+
+    next_in = (char*) in + nbytes_from_header + 4;
+    if (err < 0) next_in = (char*) C_ptr->in_end;
+    ioc_set_next_in(C_ptr, &this_iter, (void*) next_in);
 
     out = ioc_get_out(C_ptr, &this_iter);
     ioc_set_next_out(C_ptr, &this_iter,
             (void *) ((char *) out + size * elem_size));
+
+    if (err < 0) return err;
 
     tmp_buf = malloc(size * elem_size);
     if (tmp_buf == NULL) return -1;
@@ -242,8 +300,15 @@ int64_t bshuf_compress_lz4(const void* in, void* out, const size_t size,
 
 int64_t bshuf_decompress_lz4(const void* in, void* out, const size_t size,
         const size_t elem_size, size_t block_size) {
-    return bshuf_blocked_wrap_fun(&bshuf_decompress_lz4_block, in, out, size,
-            elem_size, block_size, 0/*option*/);
+    return bshuf_blocked_wrap_fun_safe(&bshuf_decompress_lz4_block, in,
+            BSHUF_UNBOUNDED_INPUT, out, size, elem_size, block_size, 0/*option*/);
+}
+
+
+int64_t bshuf_decompress_lz4_safe(const void* in, size_t in_size, void* out,
+        const size_t size, const size_t elem_size, size_t block_size) {
+    return bshuf_blocked_wrap_fun_safe(&bshuf_decompress_lz4_block, in, in_size,
+            out, size, elem_size, block_size, 0/*option*/);
 }
 
 #ifdef ZSTD_SUPPORT
@@ -278,7 +343,14 @@ int64_t bshuf_compress_zstd(const void* in, void* out, const size_t size,
 
 int64_t bshuf_decompress_zstd(const void* in, void* out, const size_t size,
         const size_t elem_size, size_t block_size) {
-    return bshuf_blocked_wrap_fun(&bshuf_decompress_zstd_block, in, out, size,
-            elem_size, block_size, 0/*option*/);
+    return bshuf_blocked_wrap_fun_safe(&bshuf_decompress_zstd_block, in,
+            BSHUF_UNBOUNDED_INPUT, out, size, elem_size, block_size, 0/*option*/);
+}
+
+
+int64_t bshuf_decompress_zstd_safe(const void* in, size_t in_size, void* out,
+        const size_t size, const size_t elem_size, size_t block_size) {
+    return bshuf_blocked_wrap_fun_safe(&bshuf_decompress_zstd_block, in, in_size,
+            out, size, elem_size, block_size, 0/*option*/);
 }
 #endif // ZSTD_SUPPORT

@@ -1874,8 +1874,9 @@ int64_t bshuf_untrans_bit_elem(const void* in, void* out, const size_t size,
 
 /* Wrap a function for processing a single block to process an entire buffer in
  * parallel. */
-int64_t bshuf_blocked_wrap_fun(bshufBlockFunDef fun, const void* in, void* out,
-        const size_t size, const size_t elem_size, size_t block_size, const int option) {
+int64_t bshuf_blocked_wrap_fun_safe(bshufBlockFunDef fun, const void* in,
+        const size_t in_size, void* out, const size_t size,
+        const size_t elem_size, size_t block_size, const int option) {
 
     omp_size_t ii = 0;
     int64_t err = 0;
@@ -1889,6 +1890,9 @@ int64_t bshuf_blocked_wrap_fun(bshufBlockFunDef fun, const void* in, void* out,
 
     ioc_chain C;
     ioc_init(&C, in, out);
+    if (in_size != BSHUF_UNBOUNDED_INPUT) {
+        C.in_end = (const void*) ((const char*) in + in_size);
+    }
 
 
     if (block_size == 0) {
@@ -1928,6 +1932,13 @@ int64_t bshuf_blocked_wrap_fun(bshufBlockFunDef fun, const void* in, void* out,
     ioc_destroy(&C);
 
     return cum_count + leftover_bytes;
+}
+
+
+int64_t bshuf_blocked_wrap_fun(bshufBlockFunDef fun, const void* in, void* out,
+        const size_t size, const size_t elem_size, size_t block_size, const int option) {
+    return bshuf_blocked_wrap_fun_safe(fun, in, BSHUF_UNBOUNDED_INPUT, out, size,
+            elem_size, block_size, option);
 }
 
 

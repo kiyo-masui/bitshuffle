@@ -115,6 +115,35 @@ int64_t bshuf_compress_lz4(const void* in, void* out, const size_t size, const s
 int64_t bshuf_decompress_lz4(const void* in, void* out, const size_t size,
         const size_t elem_size, size_t block_size);
 
+
+/* ---- bshuf_decompress_lz4_safe ----
+ *
+ * Bounds-checked version of *bshuf_decompress_lz4*.
+ *
+ * Identical to *bshuf_decompress_lz4*, but the caller supplies the length in
+ * bytes of the input buffer so that the per-block compressed sizes read from
+ * the (possibly untrusted) input can be validated. Prefer this entry point
+ * whenever the input may be malformed, for example data read from a file.
+ *
+ * Parameters
+ * ----------
+ *  in : input buffer
+ *  in_size : length of the input buffer, in bytes
+ *  out : output buffer, must be of size * elem_size bytes
+ *  size : number of elements in output
+ *  elem_size : element size of typed data
+ *  block_size : Process in blocks of this many elements. Pass 0 to
+ *  select automatically (recommended).
+ *
+ * Returns
+ * -------
+ *  number of bytes consumed in *input* buffer, negative error-code if failed.
+ *  Returns -92 if the input is malformed (a block size runs past *in_size*).
+ *
+ */
+int64_t bshuf_decompress_lz4_safe(const void* in, size_t in_size, void* out,
+        const size_t size, const size_t elem_size, size_t block_size);
+
 /*
  * ---- ZSTD Interface ----
  */
@@ -195,6 +224,17 @@ int64_t bshuf_compress_zstd(const void* in, void* out, const size_t size, const 
  */
 int64_t bshuf_decompress_zstd(const void* in, void* out, const size_t size,
         const size_t elem_size, size_t block_size);
+
+
+/* ---- bshuf_decompress_zstd_safe ----
+ *
+ * Bounds-checked version of *bshuf_decompress_zstd*. See
+ * *bshuf_decompress_lz4_safe* for the meaning of *in_size* and the return
+ * value.
+ *
+ */
+int64_t bshuf_decompress_zstd_safe(const void* in, size_t in_size, void* out,
+        const size_t size, const size_t elem_size, size_t block_size);
 
 #endif // ZSTD_SUPPORT
 
