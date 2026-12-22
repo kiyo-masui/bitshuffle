@@ -1464,6 +1464,413 @@ int64_t bshuf_trans_bit_byte_AVX(const void* in, void* out, const size_t size,
 }
 
 
+/* Fused single-pass zero-scratch AVX2 helpers for elem_size in {2, 4, 8}. */
+static inline void bshuf_avx2_deinterleave_u8x32(
+        __m256i a, __m256i b, __m256i *even_out, __m256i *odd_out) {
+    const __m256i shuf = _mm256_setr_epi8(
+        0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15,
+        0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15);
+    __m256i sa = _mm256_shuffle_epi8(a, shuf);
+    __m256i sb = _mm256_shuffle_epi8(b, shuf);
+    __m256i lo = _mm256_unpacklo_epi64(sa, sb);
+    __m256i hi = _mm256_unpackhi_epi64(sa, sb);
+    *even_out = _mm256_permute4x64_epi64(lo, 0xD8);
+    *odd_out  = _mm256_permute4x64_epi64(hi, 0xD8);
+}
+
+
+static inline void bshuf_avx2_interleave_u8x32(
+        __m256i a, __m256i b, __m256i *lo_out, __m256i *hi_out) {
+    __m256i ap = _mm256_permute4x64_epi64(a, 0xD8);
+    __m256i bp = _mm256_permute4x64_epi64(b, 0xD8);
+    *lo_out = _mm256_unpacklo_epi8(ap, bp);
+    *hi_out = _mm256_unpackhi_epi8(ap, bp);
+}
+
+
+static inline __m256i bshuf_avx2_trans_bit_8x8_u64x4(__m256i x) {
+    const __m256i m1 = _mm256_set1_epi64x((int64_t)0x00AA00AA00AA00AAULL);
+    const __m256i m2 = _mm256_set1_epi64x((int64_t)0x0000CCCC0000CCCCULL);
+    const __m256i m3 = _mm256_set1_epi64x((int64_t)0x00000000F0F0F0F0ULL);
+    __m256i t;
+
+    t = _mm256_and_si256(_mm256_xor_si256(x, _mm256_srli_epi64(x, 7)), m1);
+    x = _mm256_xor_si256(_mm256_xor_si256(x, t), _mm256_slli_epi64(t, 7));
+
+    t = _mm256_and_si256(_mm256_xor_si256(x, _mm256_srli_epi64(x, 14)), m2);
+    x = _mm256_xor_si256(_mm256_xor_si256(x, t), _mm256_slli_epi64(t, 14));
+
+    t = _mm256_and_si256(_mm256_xor_si256(x, _mm256_srli_epi64(x, 28)), m3);
+    x = _mm256_xor_si256(_mm256_xor_si256(x, t), _mm256_slli_epi64(t, 28));
+    return x;
+}
+
+
+static inline void bshuf_avx2_write_plane_32(
+        __m256i v, uint8_t *plane_out, size_t row_bytes, size_t q) {
+    uint8_t *dst = plane_out + 7 * row_bytes + q;
+    int step;
+    for (step = 0; step < 8; step++) {
+        uint32_t m = (uint32_t)_mm256_movemask_epi8(v);
+        memcpy(dst, &m, sizeof(m));
+        if (step < 7) {
+            v = _mm256_add_epi8(v, v);
+            dst -= row_bytes;
+        }
+    }
+}
+
+
+static inline void bshuf_avx2_read_plane_128(
+        const uint8_t *plane_in, size_t row_bytes, size_t q, uint8_t dst[128]) {
+    const uint8_t *base = plane_in + q;
+    __m128i r0 = _mm_loadu_si128((const __m128i *)(base));
+    __m128i r1 = _mm_loadu_si128((const __m128i *)(base + row_bytes));
+    __m128i r2 = _mm_loadu_si128((const __m128i *)(base + 2 * row_bytes));
+    __m128i r3 = _mm_loadu_si128((const __m128i *)(base + 3 * row_bytes));
+    __m128i r4 = _mm_loadu_si128((const __m128i *)(base + 4 * row_bytes));
+    __m128i r5 = _mm_loadu_si128((const __m128i *)(base + 5 * row_bytes));
+    __m128i r6 = _mm_loadu_si128((const __m128i *)(base + 6 * row_bytes));
+    __m128i r7 = _mm_loadu_si128((const __m128i *)(base + 7 * row_bytes));
+
+    __m128i a0 = _mm_unpacklo_epi8(r0, r1);
+    __m128i a1 = _mm_unpackhi_epi8(r0, r1);
+    __m128i b0 = _mm_unpacklo_epi8(r2, r3);
+    __m128i b1 = _mm_unpackhi_epi8(r2, r3);
+    __m128i c0 = _mm_unpacklo_epi8(r4, r5);
+    __m128i c1 = _mm_unpackhi_epi8(r4, r5);
+    __m128i d0 = _mm_unpacklo_epi8(r6, r7);
+    __m128i d1 = _mm_unpackhi_epi8(r6, r7);
+
+    __m128i e0 = _mm_unpacklo_epi16(a0, b0);
+    __m128i e1 = _mm_unpackhi_epi16(a0, b0);
+    __m128i f0 = _mm_unpacklo_epi16(c0, d0);
+    __m128i f1 = _mm_unpackhi_epi16(c0, d0);
+    __m128i g0 = _mm_unpacklo_epi16(a1, b1);
+    __m128i g1 = _mm_unpackhi_epi16(a1, b1);
+    __m128i h0 = _mm_unpacklo_epi16(c1, d1);
+    __m128i h1 = _mm_unpackhi_epi16(c1, d1);
+
+    __m128i w0 = _mm_unpacklo_epi32(e0, f0);
+    __m128i w1 = _mm_unpackhi_epi32(e0, f0);
+    __m128i w2 = _mm_unpacklo_epi32(e1, f1);
+    __m128i w3 = _mm_unpackhi_epi32(e1, f1);
+    __m128i w4 = _mm_unpacklo_epi32(g0, h0);
+    __m128i w5 = _mm_unpackhi_epi32(g0, h0);
+    __m128i w6 = _mm_unpacklo_epi32(g1, h1);
+    __m128i w7 = _mm_unpackhi_epi32(g1, h1);
+
+    __m256i p0 = bshuf_avx2_trans_bit_8x8_u64x4(
+        _mm256_inserti128_si256(_mm256_castsi128_si256(w0), w1, 1));
+    __m256i p1 = bshuf_avx2_trans_bit_8x8_u64x4(
+        _mm256_inserti128_si256(_mm256_castsi128_si256(w2), w3, 1));
+    __m256i p2 = bshuf_avx2_trans_bit_8x8_u64x4(
+        _mm256_inserti128_si256(_mm256_castsi128_si256(w4), w5, 1));
+    __m256i p3 = bshuf_avx2_trans_bit_8x8_u64x4(
+        _mm256_inserti128_si256(_mm256_castsi128_si256(w6), w7, 1));
+
+    _mm256_storeu_si256((__m256i *)(dst),      p0);
+    _mm256_storeu_si256((__m256i *)(dst + 32), p1);
+    _mm256_storeu_si256((__m256i *)(dst + 64), p2);
+    _mm256_storeu_si256((__m256i *)(dst + 96), p3);
+}
+
+
+static inline void bshuf_avx2_trans_tail(
+        const uint8_t *in_b, uint8_t *out_b, size_t row_bytes,
+        size_t elem_size, size_t q_start) {
+    size_t plane_stride = 8 * row_bytes;
+    size_t qt, j, bit;
+    for (qt = q_start; qt < row_bytes; qt++) {
+        size_t base = qt * 8 * elem_size;
+        for (j = 0; j < elem_size; j++) {
+            uint64_t x =
+                ((uint64_t)in_b[base + 0 * elem_size + j])       |
+                ((uint64_t)in_b[base + 1 * elem_size + j] << 8)  |
+                ((uint64_t)in_b[base + 2 * elem_size + j] << 16) |
+                ((uint64_t)in_b[base + 3 * elem_size + j] << 24) |
+                ((uint64_t)in_b[base + 4 * elem_size + j] << 32) |
+                ((uint64_t)in_b[base + 5 * elem_size + j] << 40) |
+                ((uint64_t)in_b[base + 6 * elem_size + j] << 48) |
+                ((uint64_t)in_b[base + 7 * elem_size + j] << 56);
+            uint64_t t;
+            TRANS_BIT_8X8(x, t);
+            uint8_t *plane_out = out_b + j * plane_stride;
+            for (bit = 0; bit < 8; bit++) {
+                plane_out[bit * row_bytes + qt] = (uint8_t)x;
+                x >>= 8;
+            }
+        }
+    }
+}
+
+
+static inline void bshuf_avx2_untrans_tail(
+        const uint8_t *in_b, uint8_t *out_b, size_t row_bytes,
+        size_t elem_size, size_t q_start) {
+    size_t plane_stride = 8 * row_bytes;
+    size_t qt, j, elem;
+    for (qt = q_start; qt < row_bytes; qt++) {
+        size_t base = qt * 8 * elem_size;
+        for (j = 0; j < elem_size; j++) {
+            const uint8_t *plane_in = in_b + j * plane_stride;
+            uint64_t x =
+                ((uint64_t)plane_in[0 * row_bytes + qt])       |
+                ((uint64_t)plane_in[1 * row_bytes + qt] << 8)  |
+                ((uint64_t)plane_in[2 * row_bytes + qt] << 16) |
+                ((uint64_t)plane_in[3 * row_bytes + qt] << 24) |
+                ((uint64_t)plane_in[4 * row_bytes + qt] << 32) |
+                ((uint64_t)plane_in[5 * row_bytes + qt] << 40) |
+                ((uint64_t)plane_in[6 * row_bytes + qt] << 48) |
+                ((uint64_t)plane_in[7 * row_bytes + qt] << 56);
+            uint64_t t;
+            TRANS_BIT_8X8(x, t);
+            for (elem = 0; elem < 8; elem++) {
+                out_b[base + elem * elem_size + j] = (uint8_t)x;
+                x >>= 8;
+            }
+        }
+    }
+}
+
+
+static int64_t bshuf_trans_bit_elem_AVX_e2(
+        const void *in, void *out, const size_t size) {
+    const uint8_t *in_b = (const uint8_t *)in;
+    uint8_t *out_b = (uint8_t *)out;
+    size_t row_bytes = size / 8;
+    size_t plane_stride = 8 * row_bytes;
+    size_t q = 0;
+
+    while (q + 4 <= row_bytes) {
+        const uint8_t *ip = in_b + q * 16;
+        __m256i v0 = _mm256_loadu_si256((const __m256i *)(ip));
+        __m256i v1 = _mm256_loadu_si256((const __m256i *)(ip + 32));
+        __m256i p0, p1;
+        bshuf_avx2_deinterleave_u8x32(v0, v1, &p0, &p1);
+        bshuf_avx2_write_plane_32(p0, out_b, row_bytes, q);
+        bshuf_avx2_write_plane_32(p1, out_b + plane_stride, row_bytes, q);
+        q += 4;
+    }
+    bshuf_avx2_trans_tail(in_b, out_b, row_bytes, 2, q);
+    return (int64_t)(size * 2);
+}
+
+
+static int64_t bshuf_trans_bit_elem_AVX_e4(
+        const void *in, void *out, const size_t size) {
+    const uint8_t *in_b = (const uint8_t *)in;
+    uint8_t *out_b = (uint8_t *)out;
+    size_t row_bytes = size / 8;
+    size_t plane_stride = 8 * row_bytes;
+    size_t q = 0;
+
+    while (q + 4 <= row_bytes) {
+        const uint8_t *ip = in_b + q * 32;
+        __m256i v0 = _mm256_loadu_si256((const __m256i *)(ip));
+        __m256i v1 = _mm256_loadu_si256((const __m256i *)(ip + 32));
+        __m256i v2 = _mm256_loadu_si256((const __m256i *)(ip + 64));
+        __m256i v3 = _mm256_loadu_si256((const __m256i *)(ip + 96));
+        __m256i e0, o0, e1, o1, p0, p1, p2, p3;
+        bshuf_avx2_deinterleave_u8x32(v0, v1, &e0, &o0);
+        bshuf_avx2_deinterleave_u8x32(v2, v3, &e1, &o1);
+        bshuf_avx2_deinterleave_u8x32(e0, e1, &p0, &p2);
+        bshuf_avx2_deinterleave_u8x32(o0, o1, &p1, &p3);
+        bshuf_avx2_write_plane_32(p0, out_b, row_bytes, q);
+        bshuf_avx2_write_plane_32(p1, out_b + plane_stride, row_bytes, q);
+        bshuf_avx2_write_plane_32(p2, out_b + 2 * plane_stride, row_bytes, q);
+        bshuf_avx2_write_plane_32(p3, out_b + 3 * plane_stride, row_bytes, q);
+        q += 4;
+    }
+    bshuf_avx2_trans_tail(in_b, out_b, row_bytes, 4, q);
+    return (int64_t)(size * 4);
+}
+
+
+static int64_t bshuf_trans_bit_elem_AVX_e8(
+        const void *in, void *out, const size_t size) {
+    const uint8_t *in_b = (const uint8_t *)in;
+    uint8_t *out_b = (uint8_t *)out;
+    size_t row_bytes = size / 8;
+    size_t plane_stride = 8 * row_bytes;
+    size_t q = 0;
+
+    while (q + 4 <= row_bytes) {
+        const uint8_t *ip = in_b + q * 64;
+        __m256i v0 = _mm256_loadu_si256((const __m256i *)(ip));
+        __m256i v1 = _mm256_loadu_si256((const __m256i *)(ip + 32));
+        __m256i v2 = _mm256_loadu_si256((const __m256i *)(ip + 64));
+        __m256i v3 = _mm256_loadu_si256((const __m256i *)(ip + 96));
+        __m256i v4 = _mm256_loadu_si256((const __m256i *)(ip + 128));
+        __m256i v5 = _mm256_loadu_si256((const __m256i *)(ip + 160));
+        __m256i v6 = _mm256_loadu_si256((const __m256i *)(ip + 192));
+        __m256i v7 = _mm256_loadu_si256((const __m256i *)(ip + 224));
+
+        __m256i e0, o0, e1, o1, e2, o2, e3, o3;
+        __m256i a0, a1, a2, a3, b0, b1, b2, b3;
+        __m256i p0, p1, p2, p3, p4, p5, p6, p7;
+
+        bshuf_avx2_deinterleave_u8x32(v0, v1, &e0, &o0);
+        bshuf_avx2_deinterleave_u8x32(v2, v3, &e1, &o1);
+        bshuf_avx2_deinterleave_u8x32(v4, v5, &e2, &o2);
+        bshuf_avx2_deinterleave_u8x32(v6, v7, &e3, &o3);
+
+        bshuf_avx2_deinterleave_u8x32(e0, e1, &a0, &a2);
+        bshuf_avx2_deinterleave_u8x32(e2, e3, &a1, &a3);
+        bshuf_avx2_deinterleave_u8x32(o0, o1, &b0, &b2);
+        bshuf_avx2_deinterleave_u8x32(o2, o3, &b1, &b3);
+
+        bshuf_avx2_deinterleave_u8x32(a0, a1, &p0, &p4);
+        bshuf_avx2_deinterleave_u8x32(a2, a3, &p2, &p6);
+        bshuf_avx2_deinterleave_u8x32(b0, b1, &p1, &p5);
+        bshuf_avx2_deinterleave_u8x32(b2, b3, &p3, &p7);
+
+        bshuf_avx2_write_plane_32(p0, out_b, row_bytes, q);
+        bshuf_avx2_write_plane_32(p1, out_b + plane_stride, row_bytes, q);
+        bshuf_avx2_write_plane_32(p2, out_b + 2 * plane_stride, row_bytes, q);
+        bshuf_avx2_write_plane_32(p3, out_b + 3 * plane_stride, row_bytes, q);
+        bshuf_avx2_write_plane_32(p4, out_b + 4 * plane_stride, row_bytes, q);
+        bshuf_avx2_write_plane_32(p5, out_b + 5 * plane_stride, row_bytes, q);
+        bshuf_avx2_write_plane_32(p6, out_b + 6 * plane_stride, row_bytes, q);
+        bshuf_avx2_write_plane_32(p7, out_b + 7 * plane_stride, row_bytes, q);
+        q += 4;
+    }
+    bshuf_avx2_trans_tail(in_b, out_b, row_bytes, 8, q);
+    return (int64_t)(size * 8);
+}
+
+
+static int64_t bshuf_untrans_bit_elem_AVX_e2(
+        const void *in, void *out, const size_t size) {
+    const uint8_t *in_b = (const uint8_t *)in;
+    uint8_t *out_b = (uint8_t *)out;
+    size_t row_bytes = size / 8;
+    size_t plane_stride = 8 * row_bytes;
+    uint8_t tile[2][128];
+    size_t q = 0;
+
+    while (q + 16 <= row_bytes) {
+        size_t t;
+        bshuf_avx2_read_plane_128(in_b, row_bytes, q, tile[0]);
+        bshuf_avx2_read_plane_128(in_b + plane_stride, row_bytes, q, tile[1]);
+        for (t = 0; t < 4; t++) {
+            size_t toff = t * 32;
+            __m256i p0 = _mm256_loadu_si256((const __m256i *)(tile[0] + toff));
+            __m256i p1 = _mm256_loadu_si256((const __m256i *)(tile[1] + toff));
+            __m256i out0, out1;
+            uint8_t *op = out_b + q * 16 + t * 64;
+            bshuf_avx2_interleave_u8x32(p0, p1, &out0, &out1);
+            _mm256_storeu_si256((__m256i *)(op),      out0);
+            _mm256_storeu_si256((__m256i *)(op + 32), out1);
+        }
+        q += 16;
+    }
+    bshuf_avx2_untrans_tail(in_b, out_b, row_bytes, 2, q);
+    return (int64_t)(size * 2);
+}
+
+
+static int64_t bshuf_untrans_bit_elem_AVX_e4(
+        const void *in, void *out, const size_t size) {
+    const uint8_t *in_b = (const uint8_t *)in;
+    uint8_t *out_b = (uint8_t *)out;
+    size_t row_bytes = size / 8;
+    size_t plane_stride = 8 * row_bytes;
+    uint8_t tile[4][128];
+    size_t q = 0;
+
+    while (q + 16 <= row_bytes) {
+        size_t j, t;
+        for (j = 0; j < 4; j++) {
+            bshuf_avx2_read_plane_128(
+                in_b + j * plane_stride, row_bytes, q, tile[j]);
+        }
+        for (t = 0; t < 4; t++) {
+            size_t toff = t * 32;
+            __m256i p0 = _mm256_loadu_si256((const __m256i *)(tile[0] + toff));
+            __m256i p1 = _mm256_loadu_si256((const __m256i *)(tile[1] + toff));
+            __m256i p2 = _mm256_loadu_si256((const __m256i *)(tile[2] + toff));
+            __m256i p3 = _mm256_loadu_si256((const __m256i *)(tile[3] + toff));
+            __m256i l0, h0, l1, h1, out0, out1, out2, out3;
+            uint8_t *op = out_b + q * 32 + t * 128;
+            bshuf_avx2_interleave_u8x32(p0, p2, &l0, &h0);
+            bshuf_avx2_interleave_u8x32(p1, p3, &l1, &h1);
+            bshuf_avx2_interleave_u8x32(l0, l1, &out0, &out1);
+            bshuf_avx2_interleave_u8x32(h0, h1, &out2, &out3);
+            _mm256_storeu_si256((__m256i *)(op),      out0);
+            _mm256_storeu_si256((__m256i *)(op + 32), out1);
+            _mm256_storeu_si256((__m256i *)(op + 64), out2);
+            _mm256_storeu_si256((__m256i *)(op + 96), out3);
+        }
+        q += 16;
+    }
+    bshuf_avx2_untrans_tail(in_b, out_b, row_bytes, 4, q);
+    return (int64_t)(size * 4);
+}
+
+
+static int64_t bshuf_untrans_bit_elem_AVX_e8(
+        const void *in, void *out, const size_t size) {
+    const uint8_t *in_b = (const uint8_t *)in;
+    uint8_t *out_b = (uint8_t *)out;
+    size_t row_bytes = size / 8;
+    size_t plane_stride = 8 * row_bytes;
+    uint8_t tile[8][128];
+    size_t q = 0;
+
+    while (q + 16 <= row_bytes) {
+        size_t j, t;
+        for (j = 0; j < 8; j++) {
+            bshuf_avx2_read_plane_128(
+                in_b + j * plane_stride, row_bytes, q, tile[j]);
+        }
+        for (t = 0; t < 4; t++) {
+            size_t toff = t * 32;
+            __m256i p0 = _mm256_loadu_si256((const __m256i *)(tile[0] + toff));
+            __m256i p1 = _mm256_loadu_si256((const __m256i *)(tile[1] + toff));
+            __m256i p2 = _mm256_loadu_si256((const __m256i *)(tile[2] + toff));
+            __m256i p3 = _mm256_loadu_si256((const __m256i *)(tile[3] + toff));
+            __m256i p4 = _mm256_loadu_si256((const __m256i *)(tile[4] + toff));
+            __m256i p5 = _mm256_loadu_si256((const __m256i *)(tile[5] + toff));
+            __m256i p6 = _mm256_loadu_si256((const __m256i *)(tile[6] + toff));
+            __m256i p7 = _mm256_loadu_si256((const __m256i *)(tile[7] + toff));
+
+            __m256i a0, a1, a2, a3, b0, b1, b2, b3;
+            __m256i c0, c1, c2, c3, d0, d1, d2, d3;
+            __m256i out0, out1, out2, out3, out4, out5, out6, out7;
+            uint8_t *op = out_b + q * 64 + t * 256;
+
+            bshuf_avx2_interleave_u8x32(p0, p4, &a0, &a1);
+            bshuf_avx2_interleave_u8x32(p2, p6, &a2, &a3);
+            bshuf_avx2_interleave_u8x32(p1, p5, &b0, &b1);
+            bshuf_avx2_interleave_u8x32(p3, p7, &b2, &b3);
+
+            bshuf_avx2_interleave_u8x32(a0, a2, &c0, &c1);
+            bshuf_avx2_interleave_u8x32(a1, a3, &c2, &c3);
+            bshuf_avx2_interleave_u8x32(b0, b2, &d0, &d1);
+            bshuf_avx2_interleave_u8x32(b1, b3, &d2, &d3);
+
+            bshuf_avx2_interleave_u8x32(c0, d0, &out0, &out1);
+            bshuf_avx2_interleave_u8x32(c1, d1, &out2, &out3);
+            bshuf_avx2_interleave_u8x32(c2, d2, &out4, &out5);
+            bshuf_avx2_interleave_u8x32(c3, d3, &out6, &out7);
+
+            _mm256_storeu_si256((__m256i *)(op),       out0);
+            _mm256_storeu_si256((__m256i *)(op + 32),  out1);
+            _mm256_storeu_si256((__m256i *)(op + 64),  out2);
+            _mm256_storeu_si256((__m256i *)(op + 96),  out3);
+            _mm256_storeu_si256((__m256i *)(op + 128), out4);
+            _mm256_storeu_si256((__m256i *)(op + 160), out5);
+            _mm256_storeu_si256((__m256i *)(op + 192), out6);
+            _mm256_storeu_si256((__m256i *)(op + 224), out7);
+        }
+        q += 16;
+    }
+    bshuf_avx2_untrans_tail(in_b, out_b, row_bytes, 8, q);
+    return (int64_t)(size * 8);
+}
+
+
 /* Transpose bits within elements. */
 int64_t bshuf_trans_bit_elem_AVX(const void* in, void* out, const size_t size,
          const size_t elem_size) {
@@ -1471,6 +1878,19 @@ int64_t bshuf_trans_bit_elem_AVX(const void* in, void* out, const size_t size,
     int64_t count;
 
     CHECK_MULT_EIGHT(size);
+
+    if (in != out) {
+        switch (elem_size) {
+            case 2:
+                return bshuf_trans_bit_elem_AVX_e2(in, out, size);
+            case 4:
+                return bshuf_trans_bit_elem_AVX_e4(in, out, size);
+            case 8:
+                return bshuf_trans_bit_elem_AVX_e8(in, out, size);
+            default:
+                break;
+        }
+    }
 
     void* tmp_buf = malloc(size * elem_size);
     if (tmp_buf == NULL) return -1;
@@ -1627,6 +2047,19 @@ int64_t bshuf_untrans_bit_elem_AVX(const void* in, void* out, const size_t size,
     int64_t count;
 
     CHECK_MULT_EIGHT(size);
+
+    if (in != out) {
+        switch (elem_size) {
+            case 2:
+                return bshuf_untrans_bit_elem_AVX_e2(in, out, size);
+            case 4:
+                return bshuf_untrans_bit_elem_AVX_e4(in, out, size);
+            case 8:
+                return bshuf_untrans_bit_elem_AVX_e8(in, out, size);
+            default:
+                break;
+        }
+    }
 
     void* tmp_buf = malloc(size * elem_size);
     if (tmp_buf == NULL) return -1;
